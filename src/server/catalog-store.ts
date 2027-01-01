@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Storage } from '@google-cloud/storage';
 
+import { extractGitHubRepo, normalizePackageId } from '../audit-sanitizer.js';
 import { buildSelfAinfoMcpRecord } from '../mcp-tools.js';
 import {
   applyContestedOverlay,
@@ -13,17 +14,37 @@ import {
   loadContestedConfig,
   loadOptOutConfig,
 } from '../overrides.js';
-import { sanitizeLegacyVerdict, scoreToGrade } from '../scorer.js';
+import {
+  RELATED_LIMIT_AUDIT_ROW,
+  RELATED_LIMIT_ITEM_PAGE,
+  extractNormalizedRemoteUrl,
+  extractNormalizedRepo,
+  extractPackageIdsFromRecord,
+  extractRelatedKeywords,
+  getProviderMatchReason,
+  hasUncontestedHighOrCritical,
+  shouldShowRelatedLeaner,
+} from '../recommendations.js';
+import { gradeRank, sanitizeLegacyVerdict, scoreToGrade } from '../scorer.js';
 import { sanitizeLegacyFindings } from '../security.js';
 import { estimateCostPer1kTurns } from '../tokenizer.js';
 import type {
+  AuditMatchConfidence,
+  AuditMatchedRecord,
+  AuditMatchResponse,
+  AuditUnmatchedEntry,
   CatalogManifest,
   ContestedConfig,
   DataSource,
   ExtensionKind,
   ExtensionRecord,
+  Grade,
+  MeasurementMethod,
   OptOutConfig,
+  RelatedEntry,
+  SanitizedAuditEntry,
   StackCheckResult,
+  TransportType,
 } from '../types.js';
 import { logEvent } from './logger.js';
 
@@ -52,7 +73,84 @@ export interface CatalogStoreOptions {
   refreshIntervalMs?: number;
 }
 
+export interface IndexedCatalogEntry {
+  slug: string;
+  name: string;
+  kind: ExtensionKind;
+  provider: string;
+  transport: TransportType;
+  sourceUrl: string;
+  registryId: string;
+  remoteUrl?: string;
+  measurementMethod: MeasurementMethod;
+  estimated: boolean;
+  startupTokens: number;
+  overallScore: number;
+  grade: Grade;
+  isUnderReview: boolean;
+  hasUncontestedHighOrCritical: boolean;
+  searchText: string;
+}
+
 const VALID_SQLITE_OBJECT_RE = /^releases\/[A-Za-z0-9._-]+\/catalog\.sqlite$/;
+
+const FUZZY_STOPWORDS = new Set([
+  'mcp',
+  'server',
+  'servers',
+  'local',
+  'remote',
+  'stdio',
+  'http',
+  'https',
+  'entry',
+  'plugin',
+  'skill',
+  'agent',
+  'tool',
+  'tools',
+  'api',
+  'cli',
+  'app',
+  'dev',
+  'com',
+  'org',
+  'io',
+  'net',
+  'id',
+  'co',
+  'github',
+  'official',
+]);
+
+function pushIndex(map: Map<string, string[]>, key: string | null | undefined, slug: string): void {
+  if (!key) return;
+  const k = key.trim().toLowerCase();
+  if (!k) return;
+  let arr = map.get(k);
+  if (!arr) {
+    arr = [];
+    map.set(k, arr);
+  }
+  if (!arr.includes(slug)) {
+    arr.push(slug);
+  }
+}
+
+function tokenizeMeaningful(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.toLowerCase().split(/[^\p{L}\p{N}]+/gu)) {
+    const t = part.replace(/"/g, '').trim();
+    if (t.length < 2 || /^\d+$/.test(t) || FUZZY_STOPWORDS.has(t)) continue;
+    if (!seen.has(t)) {
+      seen.add(t);
+      out.push(t);
+      if (out.length >= 4) break;
+    }
+  }
+  return out;
+}
 
 export function isValidSqliteObjectPath(sqliteObject: unknown): sqliteObject is string {
   if (typeof sqliteObject !== 'string') return false;
@@ -69,6 +167,14 @@ export class CatalogStore {
   private lastSyncAt: string | null = null;
   private activeTempPath: string | null = null;
   private optedOutSlugsInDb: string[] = [];
+  private optedOutSlugSet = new Set<string>();
+  private slugIndex = new Map<string, string>();
+  private registryIdIndex = new Map<string, string[]>();
+  private remoteUrlIndex = new Map<string, string[]>();
+  private repoIndex = new Map<string, string[]>();
+  private packageIdIndex = new Map<string, string[]>();
+  private indexedEntries: IndexedCatalogEntry[] = [];
+  private indexedBySlug = new Map<string, IndexedCatalogEntry>();
   private overridesLoaded = false;
   private optOutCfg: OptOutConfig = { slugs: [], registryIds: [], domains: [], repos: [], entries: [] };
   private contestedCfg: ContestedConfig = { entries: [] };
@@ -177,25 +283,87 @@ export class CatalogStore {
       slug: string;
       payload_json: string;
     }>;
-    const optedOut = slugRows
-      .filter((r) => {
-        if (isOptedOutSlug(r.slug, this.optOutCfg)) return true;
-        try {
-          const parsed = JSON.parse(r.payload_json) as ExtensionRecord;
-          return isOptedOutCandidate(
-            {
-              slug: parsed.slug,
-              registryId: parsed.registryId,
-              sourceUrl: parsed.sourceUrl,
-              remoteUrl: parsed.remoteUrl,
-            },
-            this.optOutCfg,
-          );
-        } catch {
-          return false;
-        }
-      })
-      .map((r) => r.slug);
+
+    const optedOut: string[] = [];
+    const nextOptedOutSet = new Set<string>();
+    const nextSlugIndex = new Map<string, string>();
+    const nextRegistryIdIndex = new Map<string, string[]>();
+    const nextRemoteUrlIndex = new Map<string, string[]>();
+    const nextRepoIndex = new Map<string, string[]>();
+    const nextPackageIdIndex = new Map<string, string[]>();
+    const nextIndexedEntries: IndexedCatalogEntry[] = [];
+    const nextIndexedBySlug = new Map<string, IndexedCatalogEntry>();
+
+    for (const r of slugRows) {
+      if (isOptedOutSlug(r.slug, this.optOutCfg)) {
+        optedOut.push(r.slug);
+        nextOptedOutSet.add(r.slug);
+        continue;
+      }
+
+      let parsed: ExtensionRecord;
+      try {
+        parsed = JSON.parse(r.payload_json) as ExtensionRecord;
+      } catch {
+        continue;
+      }
+
+      if (
+        isOptedOutCandidate(
+          {
+            slug: parsed.slug,
+            registryId: parsed.registryId,
+            sourceUrl: parsed.sourceUrl,
+            remoteUrl: parsed.remoteUrl,
+          },
+          this.optOutCfg,
+        )
+      ) {
+        optedOut.push(r.slug);
+        nextOptedOutSet.add(r.slug);
+        continue;
+      }
+
+      const rec = this.hydrateRecord(parsed);
+      const indexed: IndexedCatalogEntry = {
+        slug: rec.slug,
+        name: rec.name,
+        kind: rec.kind,
+        provider: rec.provider,
+        transport: rec.transport,
+        sourceUrl: rec.sourceUrl,
+        registryId: rec.registryId,
+        remoteUrl: rec.remoteUrl,
+        measurementMethod: rec.measurementMethod,
+        estimated: rec.estimated,
+        startupTokens: rec.startupTokens,
+        overallScore: rec.overallScore,
+        grade: rec.grade,
+        isUnderReview: rec.reviewStatus?.status === 'under-review',
+        hasUncontestedHighOrCritical: hasUncontestedHighOrCritical(rec),
+        searchText: `${rec.name} ${rec.provider} ${(rec.tags || []).join(' ')} ${rec.description}`.toLowerCase(),
+      };
+
+      nextSlugIndex.set(rec.slug.trim().toLowerCase(), rec.slug);
+      pushIndex(nextRegistryIdIndex, rec.registryId, rec.slug);
+
+      const normRemote = extractNormalizedRemoteUrl(rec.remoteUrl);
+      if (normRemote) {
+        pushIndex(nextRemoteUrlIndex, normRemote, rec.slug);
+      }
+
+      const normRepo = extractNormalizedRepo(rec.sourceUrl);
+      if (normRepo && normRepo !== 'modelcontextprotocol/registry') {
+        pushIndex(nextRepoIndex, normRepo, rec.slug);
+      }
+
+      for (const pkgId of extractPackageIdsFromRecord(rec)) {
+        pushIndex(nextPackageIdIndex, pkgId, rec.slug);
+      }
+
+      nextIndexedEntries.push(indexed);
+      nextIndexedBySlug.set(rec.slug, indexed);
+    }
 
     const prevDb = this.db;
     const prevTempPath = this.activeTempPath;
@@ -207,6 +375,14 @@ export class CatalogStore {
     this.degraded = degraded;
     this.lastSyncAt = new Date().toISOString();
     this.optedOutSlugsInDb = optedOut;
+    this.optedOutSlugSet = nextOptedOutSet;
+    this.slugIndex = nextSlugIndex;
+    this.registryIdIndex = nextRegistryIdIndex;
+    this.remoteUrlIndex = nextRemoteUrlIndex;
+    this.repoIndex = nextRepoIndex;
+    this.packageIdIndex = nextPackageIdIndex;
+    this.indexedEntries = nextIndexedEntries;
+    this.indexedBySlug = nextIndexedBySlug;
     this.activeTempPath = ownTempFile ? filePath : null;
 
     if (prevDb) {
@@ -343,7 +519,22 @@ export class CatalogStore {
   }
 
   isSlugOptedOut(slug: string): boolean {
-    return isOptedOutSlug(slug, this.optOutCfg) || this.optedOutSlugsInDb.includes(slug);
+    return isOptedOutSlug(slug, this.optOutCfg) || this.optedOutSlugSet.has(slug);
+  }
+
+  private isEntryOptedOut(cand: IndexedCatalogEntry): boolean {
+    return (
+      this.isSlugOptedOut(cand.slug) ||
+      isOptedOutCandidate(
+        {
+          slug: cand.slug,
+          registryId: cand.registryId,
+          sourceUrl: cand.sourceUrl,
+          remoteUrl: cand.remoteUrl,
+        },
+        this.optOutCfg,
+      )
+    );
   }
 
   private hydrateRecord(rec: ExtensionRecord): ExtensionRecord {
@@ -489,25 +680,7 @@ export class CatalogStore {
     return rows.map((r) => r.slug).filter((slug) => !this.isSlugOptedOut(slug));
   }
 
-  checkStack(slugs: unknown[]): StackCheckResult {
-    const cleanSlugs = Array.from(
-      new Set(
-        slugs
-          .filter((s): s is string => typeof s === 'string')
-          .map((s) => s.trim().slice(0, 120))
-          .filter(Boolean),
-      ),
-    ).slice(0, 40);
-
-    const matched: ExtensionRecord[] = [];
-    const notFound: string[] = [];
-
-    for (const s of cleanSlugs) {
-      const rec = this.getBySlug(s);
-      if (rec) matched.push(rec);
-      else notFound.push(s);
-    }
-
+  private computeStackAggregate(matched: ExtensionRecord[]): Omit<StackCheckResult, 'matched' | 'notFound'> {
     const totalStartupTokens = matched.reduce((sum, r) => sum + r.startupTokens, 0);
     const totalActivationTokens = matched.reduce((sum, r) => sum + r.activationTokens, 0);
     const totalTools = matched.reduce((sum, r) => sum + r.toolCount, 0);
@@ -517,8 +690,11 @@ export class CatalogStore {
 
     const toolOwners = new Map<string, string[]>();
     for (const rec of matched) {
+      const seenTools = new Set<string>();
       for (const t of rec.tools) {
         const key = t.name.toLowerCase();
+        if (seenTools.has(key)) continue;
+        seenTools.add(key);
         const owners = toolOwners.get(key) || [];
         owners.push(rec.slug);
         toolOwners.set(key, owners);
@@ -576,8 +752,6 @@ export class CatalogStore {
     }
 
     return {
-      matched,
-      notFound,
       totalStartupTokens,
       totalActivationTokens,
       totalTools,
@@ -588,6 +762,513 @@ export class CatalogStore {
       collisions,
       stackGrade,
       recommendations,
+    };
+  }
+
+  checkStack(slugs: unknown[]): StackCheckResult {
+    const cleanSlugs = Array.from(
+      new Set(
+        slugs
+          .filter((s): s is string => typeof s === 'string')
+          .map((s) => s.trim().slice(0, 120))
+          .filter(Boolean),
+      ),
+    ).slice(0, 40);
+
+    const matched: ExtensionRecord[] = [];
+    const notFound: string[] = [];
+
+    for (const s of cleanSlugs) {
+      const rec = this.getBySlug(s);
+      if (rec) matched.push(rec);
+      else notFound.push(s);
+    }
+
+    return {
+      matched,
+      notFound,
+      ...this.computeStackAggregate(matched),
+    };
+  }
+
+  private toRelatedEntry(
+    cand: IndexedCatalogEntry,
+    matchReason: RelatedEntry['matchReason'],
+    itemStartupTokens: number,
+  ): RelatedEntry {
+    return {
+      slug: cand.slug,
+      name: cand.name,
+      kind: cand.kind,
+      provider: cand.provider,
+      transport: cand.transport,
+      startupTokens: cand.startupTokens,
+      overallScore: cand.overallScore,
+      grade: cand.grade,
+      estimated: cand.estimated,
+      measurementMethod: cand.measurementMethod,
+      matchReason,
+      tokenDelta: itemStartupTokens - cand.startupTokens,
+    };
+  }
+
+  findRelatedLeaner(item: ExtensionRecord, limit = RELATED_LIMIT_ITEM_PAGE): RelatedEntry[] {
+    if (!this.db || limit <= 0) return [];
+
+    const itemGradeRank = gradeRank(item.grade);
+    const tier1: Array<{ cand: IndexedCatalogEntry; reason: RelatedEntry['matchReason'] }> = [];
+    const seenSlugs = new Set<string>();
+
+    const isEligible = (cand: IndexedCatalogEntry): boolean => {
+      if (cand.slug === item.slug) return false;
+      if (this.isEntryOptedOut(cand)) return false;
+      if (cand.isUnderReview) return false;
+      if (cand.hasUncontestedHighOrCritical) return false;
+      if (cand.startupTokens >= item.startupTokens) return false;
+      return true;
+    };
+
+    for (const cand of this.indexedEntries) {
+      if (!isEligible(cand)) continue;
+      const reason = getProviderMatchReason(item, cand);
+      if (reason !== null && gradeRank(cand.grade) >= itemGradeRank) {
+        tier1.push({ cand, reason });
+      }
+    }
+
+    tier1.sort((a, b) => {
+      if (a.cand.estimated !== b.cand.estimated) {
+        return a.cand.estimated ? 1 : -1;
+      }
+      if (item.kind === 'mcp') {
+        const aProg = a.cand.kind !== 'mcp' ? 0 : 1;
+        const bProg = b.cand.kind !== 'mcp' ? 0 : 1;
+        if (aProg !== bProg) return aProg - bProg;
+      }
+      if (b.cand.overallScore !== a.cand.overallScore) {
+        return b.cand.overallScore - a.cand.overallScore;
+      }
+      if (a.cand.startupTokens !== b.cand.startupTokens) {
+        return a.cand.startupTokens - b.cand.startupTokens;
+      }
+      return a.cand.slug.localeCompare(b.cand.slug);
+    });
+
+    const results: RelatedEntry[] = [];
+    for (const hit of tier1.slice(0, limit)) {
+      seenSlugs.add(hit.cand.slug);
+      results.push(this.toRelatedEntry(hit.cand, hit.reason, item.startupTokens));
+    }
+
+    if (results.length >= limit) {
+      return results;
+    }
+
+    const keywords = extractRelatedKeywords(item);
+    const safeKeywords = keywords
+      .map((kw) => kw.replace(/["*]/g, '').trim())
+      .filter((kw) => kw.length >= 2);
+    if (safeKeywords.length === 0) {
+      return results;
+    }
+
+    const ftsExpr = safeKeywords.map((kw) => `"${kw}"*`).join(' OR ');
+    const where: string[] = ['extensions_fts MATCH ?', 'e.startup_tokens < ?'];
+    const args: Array<string | number> = [ftsExpr, item.startupTokens];
+
+    if (this.optedOutSlugsInDb.length > 0) {
+      const placeholders = this.optedOutSlugsInDb.map(() => '?').join(', ');
+      where.push(`e.slug NOT IN (${placeholders})`);
+      args.push(...this.optedOutSlugsInDb);
+    }
+
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT e.slug FROM extensions e JOIN extensions_fts ON extensions_fts.slug = e.slug WHERE ${where.join(' AND ')} ORDER BY bm25(extensions_fts) ASC LIMIT 80`,
+        )
+        .all(...args) as Array<{ slug: string }>;
+
+      const tier2: Array<{ cand: IndexedCatalogEntry; hitCount: number }> = [];
+      const lowerKeywords = safeKeywords.map((k) => k.toLowerCase());
+
+      for (const row of rows) {
+        if (seenSlugs.has(row.slug)) continue;
+        const cand = this.indexedBySlug.get(row.slug);
+        if (!cand || !isEligible(cand)) continue;
+        if (gradeRank(cand.grade) <= itemGradeRank) continue;
+
+        let hitCount = 0;
+        for (const kw of lowerKeywords) {
+          if (cand.searchText.includes(kw)) hitCount++;
+        }
+        seenSlugs.add(cand.slug);
+        tier2.push({ cand, hitCount });
+      }
+
+      tier2.sort((a, b) => {
+        if (lowerKeywords.length >= 2) {
+          const aMulti = a.hitCount >= 2 ? 1 : 0;
+          const bMulti = b.hitCount >= 2 ? 1 : 0;
+          if (aMulti !== bMulti) return bMulti - aMulti;
+        }
+        if (b.hitCount !== a.hitCount) {
+          return b.hitCount - a.hitCount;
+        }
+        if (a.cand.estimated !== b.cand.estimated) {
+          return a.cand.estimated ? 1 : -1;
+        }
+        if (b.cand.overallScore !== a.cand.overallScore) {
+          return b.cand.overallScore - a.cand.overallScore;
+        }
+        if (a.cand.startupTokens !== b.cand.startupTokens) {
+          return a.cand.startupTokens - b.cand.startupTokens;
+        }
+        return a.cand.slug.localeCompare(b.cand.slug);
+      });
+
+      const remaining = limit - results.length;
+      for (const hit of tier2.slice(0, remaining)) {
+        results.push(this.toRelatedEntry(hit.cand, 'keyword', item.startupTokens));
+      }
+    } catch {
+      // Return Tier 1 results if FTS5 query fails
+    }
+
+    return results;
+  }
+
+  private resolveCandidatesFromSlugs(slugs: string[] | undefined): IndexedCatalogEntry[] {
+    if (!slugs || slugs.length === 0) return [];
+    const out: IndexedCatalogEntry[] = [];
+    for (const s of slugs) {
+      const cand = this.indexedBySlug.get(s);
+      if (!cand || this.isEntryOptedOut(cand)) continue;
+      out.push(cand);
+    }
+    return out;
+  }
+
+  private compareCandidates(a: IndexedCatalogEntry, b: IndexedCatalogEntry, preferMcp: boolean): number {
+    if (preferMcp) {
+      const aMcp = a.kind === 'mcp' ? 0 : 1;
+      const bMcp = b.kind === 'mcp' ? 0 : 1;
+      if (aMcp !== bMcp) return aMcp - bMcp;
+    }
+    const aProbe = a.measurementMethod === 'live-mcp-probe' ? 0 : 1;
+    const bProbe = b.measurementMethod === 'live-mcp-probe' ? 0 : 1;
+    if (aProbe !== bProbe) return aProbe - bProbe;
+    if (a.estimated !== b.estimated) return a.estimated ? 1 : -1;
+    if (b.overallScore !== a.overallScore) return b.overallScore - a.overallScore;
+    if (a.startupTokens !== b.startupTokens) return a.startupTokens - b.startupTokens;
+    return a.slug.localeCompare(b.slug);
+  }
+
+  private tieBreakRepoCandidates(
+    candidates: IndexedCatalogEntry[],
+    entry: SanitizedAuditEntry,
+  ): { cand: IndexedCatalogEntry; ambiguous: boolean } {
+    if (candidates.length === 1) {
+      return { cand: candidates[0], ambiguous: false };
+    }
+
+    const entryNameLower = (entry.name || '').trim().toLowerCase();
+    const entrySlugLower = (entry.slug || '').trim().toLowerCase();
+    const tokens = tokenizeMeaningful(entry.name || entry.slug || '');
+
+    const scored = candidates
+      .map((c) => {
+        let score = 0;
+        const cSlug = c.slug.toLowerCase();
+        const cName = c.name.toLowerCase();
+        if (entrySlugLower && cSlug === entrySlugLower) score += 100;
+        if (entryNameLower && (cName === entryNameLower || cSlug === entryNameLower)) score += 80;
+        if (entryNameLower && entryNameLower.length >= 2 && cSlug.includes(entryNameLower)) score += 40;
+        for (const t of tokens) {
+          if (cSlug.includes(t) || cName.includes(t)) score += 15;
+        }
+        return { cand: c, score };
+      })
+      .filter((x) => x.score > 0);
+
+    if (scored.length > 0) {
+      scored.sort((a, b) => b.score - a.score || this.compareCandidates(a.cand, b.cand, true));
+      return { cand: scored[0].cand, ambiguous: false };
+    }
+
+    const sorted = [...candidates].sort((a, b) => this.compareCandidates(a, b, true));
+    return { cand: sorted[0], ambiguous: true };
+  }
+
+  private findFuzzyCandidateSlug(entry: SanitizedAuditEntry): string | null {
+    if (!this.db) return null;
+    const rawLabel = (entry.name || entry.slug || '').trim();
+    if (!rawLabel || /^server-\d+$/i.test(rawLabel) || /^e\d+$/i.test(rawLabel)) {
+      return null;
+    }
+
+    const tokens = tokenizeMeaningful(rawLabel);
+    if (tokens.length === 0) return null;
+
+    const queryFts = (expr: string): Array<{ slug: string }> => {
+      const where: string[] = ['extensions_fts MATCH ?'];
+      const args: Array<string | number> = [expr];
+      if (this.optedOutSlugsInDb.length > 0) {
+        const placeholders = this.optedOutSlugsInDb.map(() => '?').join(', ');
+        where.push(`e.slug NOT IN (${placeholders})`);
+        args.push(...this.optedOutSlugsInDb);
+      }
+      return this.db!
+        .prepare(
+          `SELECT e.slug FROM extensions e JOIN extensions_fts ON extensions_fts.slug = e.slug WHERE ${where.join(' AND ')} ORDER BY bm25(extensions_fts) ASC, e.overall_score DESC LIMIT 12`,
+        )
+        .all(...args) as Array<{ slug: string }>;
+    };
+
+    try {
+      const andExpr = tokens.map((t) => `"${t}"*`).join(' AND ');
+      let rows = queryFts(andExpr);
+      let cands = rows
+        .map((r) => this.indexedBySlug.get(r.slug))
+        .filter((c): c is IndexedCatalogEntry => Boolean(c && !this.isEntryOptedOut(c)));
+
+      if (cands.length === 0 && tokens.length >= 2) {
+        const orExpr = tokens.map((t) => `"${t}"*`).join(' OR ');
+        rows = queryFts(orExpr);
+        cands = rows
+          .map((r) => this.indexedBySlug.get(r.slug))
+          .filter((c): c is IndexedCatalogEntry => Boolean(c && !this.isEntryOptedOut(c)));
+
+        cands.sort((a, b) => {
+          let aHits = 0;
+          let bHits = 0;
+          for (const t of tokens) {
+            if (a.searchText.includes(t)) aHits++;
+            if (b.searchText.includes(t)) bHits++;
+          }
+          if (bHits !== aHits) return bHits - aHits;
+          return this.compareCandidates(a, b, false);
+        });
+      }
+
+      return cands[0]?.slug ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private entryDisplayLabel(entry: SanitizedAuditEntry): string {
+    return (entry.name || entry.slug || entry.packageId || entry.urlOriginPath || entry.repo || entry.id).slice(0, 80);
+  }
+
+  matchConfigEntries(
+    entries: SanitizedAuditEntry[],
+    options?: { contextWindow?: 128000 | 200000 | 1000000; relatedLimit?: number },
+  ): AuditMatchResponse {
+    const contextWindow = options?.contextWindow ?? 200000;
+    const relatedLimit = options?.relatedLimit ?? RELATED_LIMIT_AUDIT_ROW;
+    const cleanEntries = Array.isArray(entries) ? entries.slice(0, 40) : [];
+    const snapshotDate = this.manifest?.generatedAt?.slice(0, 10) || null;
+
+    if (!this.db) {
+      const { recommendations: _ignored, ...emptySummary } = this.computeStackAggregate([]);
+      return {
+        matched: [],
+        fuzzy: [],
+        unmatched: cleanEntries.map((e) => ({ id: e.id, label: this.entryDisplayLabel(e) })),
+        contextWindow,
+        snapshotDate,
+        ...emptySummary,
+      };
+    }
+
+    const matched: AuditMatchedRecord[] = [];
+    const fuzzy: AuditMatchedRecord[] = [];
+    const unmatched: AuditUnmatchedEntry[] = [];
+    const seenMatchedSlugs = new Set<string>();
+    const seenFuzzySlugs = new Set<string>();
+    const deferredRepoFuzzy: Array<{ entry: SanitizedAuditEntry; slug: string }> = [];
+    const pendingFuzzy: SanitizedAuditEntry[] = [];
+
+    for (const entry of cleanEntries) {
+      let hitSlug: string | null = null;
+      let hitConfidence: AuditMatchConfidence | null = null;
+      let isAmbiguousRepo = false;
+
+      // Priority 1: exact slug or registryId
+      const slugKey = entry.slug?.trim().toLowerCase();
+      const nameKey = entry.name?.trim().toLowerCase();
+      if (slugKey) {
+        const directSlug = this.slugIndex.get(slugKey);
+        if (directSlug) {
+          const cand = this.indexedBySlug.get(directSlug);
+          if (cand && !this.isEntryOptedOut(cand)) {
+            hitSlug = cand.slug;
+            hitConfidence = 'exact';
+          }
+        }
+        if (!hitSlug) {
+          const regCands = this.resolveCandidatesFromSlugs(this.registryIdIndex.get(slugKey));
+          if (regCands.length > 0) {
+            regCands.sort((a, b) => this.compareCandidates(a, b, false));
+            hitSlug = regCands[0].slug;
+            hitConfidence = 'exact';
+          }
+        }
+      }
+      if (!hitSlug && nameKey) {
+        const regCands = this.resolveCandidatesFromSlugs(this.registryIdIndex.get(nameKey));
+        if (regCands.length > 0) {
+          regCands.sort((a, b) => this.compareCandidates(a, b, false));
+          hitSlug = regCands[0].slug;
+          hitConfidence = 'exact';
+        }
+      }
+
+      // Priority 2: normalized remoteUrl or non-hub GitHub repo
+      if (!hitSlug && entry.urlOriginPath) {
+        const normUrl = extractNormalizedRemoteUrl(entry.urlOriginPath);
+        if (normUrl) {
+          const urlCands = this.resolveCandidatesFromSlugs(this.remoteUrlIndex.get(normUrl));
+          if (urlCands.length > 0) {
+            const picked = this.tieBreakRepoCandidates(urlCands, entry);
+            hitSlug = picked.cand.slug;
+            hitConfidence = 'url';
+          }
+        }
+        if (!hitSlug) {
+          const ghRepo = extractGitHubRepo(entry.urlOriginPath) || extractNormalizedRepo(entry.urlOriginPath);
+          if (ghRepo && ghRepo !== 'modelcontextprotocol/registry') {
+            const repoCands = this.resolveCandidatesFromSlugs(this.repoIndex.get(ghRepo));
+            if (repoCands.length > 0) {
+              const picked = this.tieBreakRepoCandidates(repoCands, entry);
+              hitSlug = picked.cand.slug;
+              if (picked.ambiguous) {
+                hitConfidence = 'name-fuzzy';
+                isAmbiguousRepo = true;
+              } else {
+                hitConfidence = 'url';
+              }
+            }
+          }
+        }
+      }
+      if (!hitSlug && entry.repo) {
+        const normRepo =
+          extractNormalizedRepo(`https://github.com/${entry.repo.replace(/^\/+/, '')}`) ||
+          entry.repo.trim().toLowerCase();
+        if (normRepo && normRepo !== 'modelcontextprotocol/registry') {
+          const repoCands = this.resolveCandidatesFromSlugs(this.repoIndex.get(normRepo));
+          if (repoCands.length > 0) {
+            const picked = this.tieBreakRepoCandidates(repoCands, entry);
+            hitSlug = picked.cand.slug;
+            if (picked.ambiguous) {
+              hitConfidence = 'name-fuzzy';
+              isAmbiguousRepo = true;
+            } else {
+              hitConfidence = 'url';
+            }
+          }
+        }
+      }
+
+      // Priority 3: normalized packageId
+      if (!hitSlug && entry.packageId) {
+        const normPkg = normalizePackageId(entry.packageId);
+        if (normPkg) {
+          const pkgCands = this.resolveCandidatesFromSlugs(this.packageIdIndex.get(normPkg.toLowerCase()));
+          if (pkgCands.length > 0) {
+            pkgCands.sort((a, b) => {
+              if (a.estimated !== b.estimated) return a.estimated ? 1 : -1;
+              if (b.overallScore !== a.overallScore) return b.overallScore - a.overallScore;
+              return a.startupTokens - b.startupTokens;
+            });
+            hitSlug = pkgCands[0].slug;
+            hitConfidence = 'package';
+          }
+        }
+      }
+
+      if (hitSlug && hitConfidence === 'name-fuzzy' && isAmbiguousRepo) {
+        deferredRepoFuzzy.push({ entry, slug: hitSlug });
+        continue;
+      }
+
+      if (hitSlug && hitConfidence) {
+        const rec = this.getBySlug(hitSlug);
+        if (rec) {
+          if (!seenMatchedSlugs.has(rec.slug)) {
+            seenMatchedSlugs.add(rec.slug);
+            const related = shouldShowRelatedLeaner(rec) ? this.findRelatedLeaner(rec, relatedLimit) : [];
+            matched.push({
+              id: entry.id,
+              inputLabel: this.entryDisplayLabel(entry),
+              confidence: hitConfidence,
+              includedByDefault: true,
+              item: rec,
+              related,
+            });
+          }
+          continue;
+        }
+      }
+
+      pendingFuzzy.push(entry);
+    }
+
+    for (const deferred of deferredRepoFuzzy) {
+      const rec = this.getBySlug(deferred.slug);
+      if (!rec) {
+        unmatched.push({ id: deferred.entry.id, label: this.entryDisplayLabel(deferred.entry) });
+        continue;
+      }
+      if (seenMatchedSlugs.has(rec.slug) || seenFuzzySlugs.has(rec.slug)) {
+        continue;
+      }
+      seenFuzzySlugs.add(rec.slug);
+      const related = shouldShowRelatedLeaner(rec) ? this.findRelatedLeaner(rec, relatedLimit) : [];
+      fuzzy.push({
+        id: deferred.entry.id,
+        inputLabel: this.entryDisplayLabel(deferred.entry),
+        confidence: 'name-fuzzy',
+        includedByDefault: false,
+        item: rec,
+        related,
+      });
+    }
+
+    // Priority 4: FTS5 name-fuzzy fallback (excluded from headline totals by default)
+    for (const entry of pendingFuzzy) {
+      const fuzzySlug = this.findFuzzyCandidateSlug(entry);
+      const rec = fuzzySlug ? this.getBySlug(fuzzySlug) : null;
+      if (!rec) {
+        unmatched.push({ id: entry.id, label: this.entryDisplayLabel(entry) });
+        continue;
+      }
+      if (seenMatchedSlugs.has(rec.slug) || seenFuzzySlugs.has(rec.slug)) {
+        continue;
+      }
+      seenFuzzySlugs.add(rec.slug);
+      const related = shouldShowRelatedLeaner(rec) ? this.findRelatedLeaner(rec, relatedLimit) : [];
+      fuzzy.push({
+        id: entry.id,
+        inputLabel: this.entryDisplayLabel(entry),
+        confidence: 'name-fuzzy',
+        includedByDefault: false,
+        item: rec,
+        related,
+      });
+    }
+
+    const { recommendations: _ignored, ...summary } = this.computeStackAggregate(matched.map((m) => m.item));
+
+    return {
+      matched,
+      fuzzy,
+      unmatched,
+      contextWindow,
+      snapshotDate,
+      ...summary,
     };
   }
 
@@ -612,5 +1293,14 @@ export class CatalogStore {
       }
       this.activeTempPath = null;
     }
+    this.optedOutSlugsInDb = [];
+    this.optedOutSlugSet.clear();
+    this.slugIndex.clear();
+    this.registryIdIndex.clear();
+    this.remoteUrlIndex.clear();
+    this.repoIndex.clear();
+    this.packageIdIndex.clear();
+    this.indexedEntries = [];
+    this.indexedBySlug.clear();
   }
 }

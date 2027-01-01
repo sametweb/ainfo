@@ -16,8 +16,10 @@ import {
   MCP_TOOLS,
 } from '../dist/mcp-tools.js';
 import { APP_JS } from '../dist/server/app-js.js';
+import { AUDIT_JS } from '../dist/server/audit-js.js';
 import { CatalogStore } from '../dist/server/catalog-store.js';
 import { createAppServer } from '../dist/server/index.js';
+import { logEvent } from '../dist/server/logger.js';
 import { extractClientIp, RateLimiter } from '../dist/server/rate-limiter.js';
 import { renderDetailHtml } from '../dist/server/ui-html.js';
 import { WaitlistStore } from '../dist/server/waitlist-store.js';
@@ -920,4 +922,717 @@ test('11. Waitlist DOI & compliance: fail-closed, Origin, consent, honeypot, DOI
   const logsText = capturedLogs.join('\n');
   assert.equal(logsText.toLowerCase().includes('lead.user@example.com'), false);
   assert.equal(logsText.toLowerCase().includes('203.0.113.'), false);
+});
+
+test('12. GET /audit & GET /audit.js: CSP/privacy headers, nominative fair use, craft hygiene & behavioral vm sandbox', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const auditRes = await fetch(`${baseUrl}/audit`);
+    assert.equal(auditRes.status, 200);
+    const csp = auditRes.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /connect-src 'self'/);
+    assert.equal(auditRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(auditRes.headers.get('permissions-policy'), 'clipboard-read=()');
+    assert.equal(auditRes.headers.get('cache-control'), 'no-store');
+    assert.equal(auditRes.headers.get('set-cookie'), null);
+
+    const html = await auditRes.text();
+    assert.ok(html.includes('<link rel="canonical" href="https://ainfo.dev/audit"'));
+    // Inline pre-paste privacy notice directly above <textarea>
+    const noticeIdx = html.indexOf('Processed locally in your browser.');
+    const textareaIdx = html.indexOf('<textarea');
+    assert.ok(noticeIdx > 0 && textareaIdx > noticeIdx, 'pre-paste notice must appear above textarea');
+
+    // Plain-text nominative fair use + CTA + unchecked includeUnmatched + Light/Dark tokens + footer
+    assert.ok(html.includes('Cursor'));
+    assert.doesNotMatch(html, /Cursor AI|Cursor Code|VS Code Auditor/);
+    assert.ok(html.includes('Audit sanitized stack'));
+    assert.ok(html.includes('Copy Markdown report'));
+    const incMatch = /<input[^>]*id="includeUnmatched"[^>]*>/.exec(html);
+    assert.ok(incMatch, 'expected includeUnmatched checkbox');
+    assert.doesNotMatch(incMatch[0], /\bchecked\b/i);
+    assert.ok(html.includes(NON_AFFILIATION_NOTICE));
+    assert.ok(html.includes('prefers-color-scheme: dark'));
+    assert.ok(html.includes('[data-theme="dark"]'));
+
+    // Direction A craft hygiene check on /audit HTML
+    assert.doesNotMatch(html, /linear-gradient|box-shadow|text-transform:\s*uppercase|font-style:\s*italic|font-weight:\s*(?:800|900)/i);
+    assert.equal(/[—–·→]/.test(html), false, '/audit HTML must not contain —, –, ·, or →');
+
+    // GET /audit.js
+    const jsRes = await fetch(`${baseUrl}/audit.js`);
+    assert.equal(jsRes.status, 200);
+    const jsBody = await jsRes.text();
+    assert.doesNotThrow(() => new vm.Script(jsBody));
+    assert.doesNotMatch(
+      jsBody,
+      /localStorage|sessionStorage|indexedDB|document\.cookie|clipboard\.readText|console\.|sk-proj-|ghp_/,
+    );
+  });
+
+  // Behavioral sandbox test on AUDIT_JS via vm.runInNewContext
+  class FakeElement {
+    constructor(id, attrs = {}) {
+      this.id = id;
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.textContent = '';
+      this.innerHTML = '';
+      this.className = '';
+      this.attrs = { ...attrs };
+      this.listeners = new Map();
+      this._classes = new Set();
+      this.classList = {
+        add: (...cls) => cls.forEach((c) => this._classes.add(c)),
+        remove: (...cls) => cls.forEach((c) => this._classes.delete(c)),
+        contains: (c) => this._classes.has(c),
+      };
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    async dispatch(type, extra = {}) {
+      const list = this.listeners.get(type) || [];
+      for (const fn of list) {
+        await fn({ target: this, ...extra });
+      }
+    }
+    getAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+    }
+    closest() {
+      return null;
+    }
+  }
+  class FakeInputElement extends FakeElement {}
+
+  const elements = new Map();
+  const elemIds = [
+    'configInput',
+    'loadSampleBtn',
+    'clearInputBtn',
+    'fileInput',
+    'entryList',
+    'auditBtn',
+    'includeUnmatched',
+    'fuzzyList',
+    'fuzzySection',
+    'copyMdBtn',
+    'inputError',
+    'statusPill',
+    'previewMeta',
+    'payloadDetails',
+    'payloadPreview',
+    'resultsSection',
+    'sumTokens',
+    'sumTokensNote',
+    'sumShare',
+    'shareBar',
+    'sumCost',
+    'sumGrade',
+    'matchedTableBody',
+    'collisionList',
+    'unmatchedList',
+    'swapSection',
+    'swapGrid',
+    'mdPreview',
+    'mdDetails',
+    'toast',
+  ];
+  for (const id of elemIds) {
+    elements.set(id, id === 'includeUnmatched' ? new FakeInputElement(id) : new FakeElement(id));
+  }
+  elements.set('main-content', new FakeElement('main-content', { 'data-snapshot-date': '2027-01-01' }));
+
+  const winBtns = ['128000', '200000', '1000000'].map(
+    (w) => new FakeElement(`win-${w}`, { 'data-window': w, 'aria-pressed': String(w === '200000') }),
+  );
+
+  const fetchCalls = [];
+  const sandbox = {
+    Element: FakeElement,
+    HTMLInputElement: FakeInputElement,
+    URL,
+    TextEncoder,
+    Set,
+    setTimeout,
+    clearTimeout,
+    navigator: { clipboard: { writeText: async () => {} } },
+    window: { getSelection: () => null },
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      querySelectorAll: (sel) => (sel === '[data-window]' ? winBtns : []),
+      createRange: () => ({ selectNodeContents: () => {} }),
+    },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, opts });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          matched: [],
+          fuzzy: [],
+          unmatched: [],
+          contextWindow: 200000,
+          snapshotDate: '2027-01-01',
+          totalStartupTokens: 0,
+          totalActivationTokens: 0,
+          totalTools: 0,
+          estimatedCount: 0,
+          hasEstimated: false,
+          estCostPer1kTurnsSonnetUsd: 0,
+          estCostPer1kTurnsOpusUsd: 0,
+          collisions: [],
+          stackGrade: 'A+',
+        }),
+      };
+    },
+  };
+
+  vm.runInNewContext(AUDIT_JS, sandbox);
+
+  const configInput = elements.get('configInput');
+  const statusPill = elements.get('statusPill');
+  const payloadPreview = elements.get('payloadPreview');
+  const auditBtn = elements.get('auditBtn');
+
+  // 1) Load sample config -> zero fetch() calls, preview updates
+  await elements.get('loadSampleBtn').dispatch('click');
+  assert.equal(fetchCalls.length, 0);
+  assert.match(statusPill.textContent, /^0 secrets sent;/);
+  assert.equal(auditBtn.disabled, false);
+
+  // 2) Paste secret-laden config -> zero fetch() calls, zero secret sentinels in payloadPreview
+  const sentinels = [
+    'sk-proj-SECRET_SENTINEL_1234567890',
+    'ghp_SECRET_SENTINEL_ABCDEF1234',
+    '/Users/jane/SENTINEL_SECRET_DIR',
+    'SENTINEL_USER',
+    'SENTINEL_PASS',
+    'SENTINEL_QUERY_VAL',
+    'SENTINEL_HEADER_VAL',
+  ];
+  configInput.value = JSON.stringify({
+    mcpServers: {
+      publicOne: {
+        command: 'npx',
+        args: ['-y', '@acme/safe-mcp', '--token', sentinels[0], sentinels[2]],
+        env: { GH: sentinels[1] },
+      },
+      remoteOne: {
+        url: `https://${sentinels[3]}:${sentinels[4]}@api.example.com/mcp?api_key=${sentinels[5]}`,
+        headers: { Authorization: `Bearer ${sentinels[6]}` },
+      },
+      localOne: {
+        url: 'http://192.168.1.25:3000/mcp',
+      },
+    },
+  });
+  await configInput.dispatch('input');
+  assert.equal(fetchCalls.length, 0, 'pasting/inputting config must trigger ZERO fetch calls');
+  assert.match(statusPill.textContent, /0 secrets sent; 2 sanitized entries ready/);
+  assert.equal(auditBtn.disabled, false);
+  for (const s of sentinels) {
+    assert.equal(payloadPreview.textContent.includes(s), false, `payloadPreview leaked ${s}`);
+  }
+
+  // 3) Click Audit sanitized stack -> sends sanitized POST /api/v1/audit-match with zero sentinels
+  await auditBtn.dispatch('click');
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, '/api/v1/audit-match');
+  assert.equal(fetchCalls[0].opts.method, 'POST');
+  const sentBody = fetchCalls[0].opts.body;
+  for (const s of sentinels) {
+    assert.equal(sentBody.includes(s), false, `POST body leaked ${s}`);
+  }
+  const parsedSent = JSON.parse(sentBody);
+  assert.equal(parsedSent.entries.length, 2);
+  assert.equal(parsedSent.entries[0].packageId, '@acme/safe-mcp');
+  assert.equal(parsedSent.entries[1].urlOriginPath, 'https://api.example.com/mcp');
+});
+
+test('13. POST /api/v1/audit-match: defense-in-depth, CORS, rate limit, logger redaction & ainfo.audit_run spy', async () => {
+  const capturedLogs = [];
+  const origLog = console.log;
+  console.log = (...args) => {
+    capturedLogs.push(args.map(String).join(' '));
+  };
+
+  try {
+    const limiter = new RateLimiter({
+      limits: { 'check-stack': { limit: 30, windowMs: 60_000 } },
+    });
+
+    await withServer({ rateLimiter: limiter }, async ({ baseUrl }) => {
+      // 1) Disallowed & missing Origin on OPTIONS & POST -> 403, no ACAO: *
+      for (const method of ['OPTIONS', 'POST']) {
+        const evilRes = await fetch(`${baseUrl}/api/v1/audit-match`, {
+          method,
+          headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+          body: method === 'POST' ? JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }) : undefined,
+        });
+        assert.equal(evilRes.status, 403);
+        assert.equal(evilRes.headers.get('access-control-allow-origin'), null);
+        assert.equal(evilRes.headers.get('cache-control'), 'no-store');
+
+        const noOriginRes = await fetch(`${baseUrl}/api/v1/audit-match`, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: method === 'POST' ? JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }) : undefined,
+        });
+        assert.equal(noOriginRes.status, 403);
+        assert.equal(noOriginRes.headers.get('access-control-allow-origin'), null);
+      }
+
+      // 2) Allowed Origin (https://ainfo.dev) on OPTIONS & POST
+      const optOk = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://ainfo.dev' },
+      });
+      assert.equal(optOk.status, 204);
+      assert.equal(optOk.headers.get('access-control-allow-origin'), 'https://ainfo.dev');
+      assert.match(optOk.headers.get('vary') || '', /Origin/i);
+      assert.equal(optOk.headers.get('cache-control'), 'no-store');
+
+      // 3) Oversize > 32 KB -> 413
+      const bigBody = JSON.stringify({
+        entries: [{ id: 'e0', slug: 'mcp-ainfo-dev', name: 'x'.repeat(33 * 1024) }],
+      });
+      const res413 = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+        body: bigBody,
+      });
+      assert.equal(res413.status, 413);
+
+      // 4) Wrong Content-Type -> 400
+      const wrongCt = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'text/plain' },
+        body: JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }),
+      });
+      assert.equal(wrongCt.status, 400);
+
+      // 5) Malformed JSON with secret sentinel -> 400 static non-echoing message, zero sentinel in body or logs
+      const malformedRes = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+        body: '{"broken": "SENTINEL_SECRET_999"',
+      });
+      assert.equal(malformedRes.status, 400);
+      const malformedText = await malformedRes.text();
+      assert.equal(malformedText.includes('SENTINEL_SECRET_999'), false);
+      assert.deepEqual(JSON.parse(malformedText), { error: 'Invalid JSON body' });
+
+      // 6) Forbidden raw-config keys (top-level and nested) -> 400
+      const forbiddenPayloads = [
+        { mcpServers: {} },
+        { servers: {} },
+        { entries: [{ id: 'e0', env: { K: 'V' } }] },
+        { entries: [{ id: 'e0', headers: { Authorization: 'Bearer x' } }] },
+        { entries: [{ id: 'e0', args: ['-y', 'pkg'] }] },
+        { entries: [{ id: 'e0', command: 'npx' }] },
+        { entries: [{ id: 'e0', url: 'https://example.com/mcp' }] },
+        { entries: [{ id: 'e0', serverUrl: 'https://example.com/mcp' }] },
+        { entries: [{ id: 'e0', authorization: 'Bearer x' }] },
+        { entries: [{ id: 'e0', token: 'x' }] },
+        { entries: [{ id: 'e0', secret: 'x' }] },
+        { entries: [{ id: 'e0', password: 'x' }] },
+        { entries: [{ id: 'e0', slug: 'mcp-ainfo-dev', extra: { nested_token: 'x' } }] },
+      ];
+      for (const badPayload of forbiddenPayloads) {
+        const badRes = await fetch(`${baseUrl}/api/v1/audit-match`, {
+          method: 'POST',
+          headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+          body: JSON.stringify(badPayload),
+        });
+        assert.equal(badRes.status, 400, `expected 400 for ${JSON.stringify(badPayload)}`);
+      }
+
+      // 7) 0 entries, 41 entries, invalid contextWindow, unknown keys -> 400
+      const badShapes = [
+        { entries: [] },
+        { entries: Array.from({ length: 41 }, (_, i) => ({ id: `e${i}`, slug: 'mcp-ainfo-dev' })) },
+        { entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }], contextWindow: 999999 },
+        { entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }], unknownTop: true },
+        { entries: [{ id: 'e0', slug: 'mcp-ainfo-dev', unknownField: true }] },
+      ];
+      for (const badShape of badShapes) {
+        const r = await fetch(`${baseUrl}/api/v1/audit-match`, {
+          method: 'POST',
+          headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+          body: JSON.stringify(badShape),
+        });
+        assert.equal(r.status, 400);
+      }
+
+      // 8) Valid 200 POST + ainfo.audit_run aggregate telemetry spy
+      const logsBeforeOk = capturedLogs.length;
+      const okRes = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+        body: JSON.stringify({
+          entries: [
+            { id: 'e0', slug: 'mcp-ainfo-dev', name: 'AinfoSentinelName' },
+            { id: 'e1', urlOriginPath: 'https://example.com/mcp', name: 'ExampleUrlSentinel' },
+            { id: 'e2', packageId: 'unmatched-pkg-sentinel' },
+            { id: 'e3', name: 'Estimated Demo' },
+          ],
+          contextWindow: 128000,
+        }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get('access-control-allow-origin'), 'https://ainfo.dev');
+      assert.match(okRes.headers.get('vary') || '', /Origin/i);
+      assert.equal(okRes.headers.get('cache-control'), 'no-store');
+      assert.equal(okRes.headers.get('referrer-policy'), 'no-referrer');
+      const okJson = await okRes.json();
+      assert.equal(okJson.contextWindow, 128000);
+      assert.ok(okJson.matched.length >= 2);
+
+      const newLogs = capturedLogs.slice(logsBeforeOk);
+      const auditLogLine = newLogs.find((l) => l.includes('"ainfo.audit_run"'));
+      assert.ok(auditLogLine, 'expected ainfo.audit_run log entry');
+      const auditLogObj = JSON.parse(auditLogLine);
+      assert.deepEqual(
+        Object.keys(auditLogObj).sort(),
+        [
+          'collisionCount',
+          'contextWindow',
+          'durationMs',
+          'entryCount',
+          'event',
+          'exactCount',
+          'fuzzyCount',
+          'hasEstimated',
+          'packageCount',
+          'route',
+          'stackGrade',
+          'ts',
+          'unmatchedCount',
+          'urlCount',
+        ],
+      );
+      for (const secretMarker of [
+        'mcp-ainfo-dev',
+        'AinfoSentinelName',
+        'ExampleUrlSentinel',
+        'unmatched-pkg-sentinel',
+        'https://example.com/mcp',
+        'SENTINEL_SECRET_999',
+      ]) {
+        assert.equal(auditLogLine.includes(secretMarker), false, `log leaked ${secretMarker}`);
+      }
+    });
+
+    // 9) Rate limit 429 sharing check-stack bucket (with tight limit: 2)
+    const tightLimiter = new RateLimiter({
+      limits: { 'check-stack': { limit: 2, windowMs: 60_000 } },
+    });
+    await withServer({ rateLimiter: tightLimiter }, async ({ baseUrl }) => {
+      for (let i = 0; i < 2; i++) {
+        const ok = await fetch(`${baseUrl}/api/v1/audit-match`, {
+          method: 'POST',
+          headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+          body: JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }),
+        });
+        assert.equal(ok.status, 200);
+      }
+
+      const hit429 = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+        body: JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }),
+      });
+      assert.equal(hit429.status, 429);
+      assert.ok(hit429.headers.get('retry-after'));
+      assert.match(hit429.headers.get('vary') || '', /Origin/i);
+      assert.equal(hit429.headers.get('access-control-allow-origin'), 'https://ainfo.dev');
+      assert.equal(hit429.headers.get('cache-control'), 'no-store');
+
+      // Shared bucket: check-stack is also 429 for same IP immediately after
+      const cs429 = await fetch(`${baseUrl}/api/v1/check-stack`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slugs: ['mcp-ainfo-dev'] }),
+      });
+      assert.equal(cs429.status, 429);
+    });
+
+    // 10) 503 when catalog unavailable
+    const emptyStore = new CatalogStore({ gcsBucket: '', localLatestDir: '/nonexistent-dir', refreshIntervalMs: 0 });
+    await withServer({ store: emptyStore }, async ({ baseUrl }) => {
+      const unavail = await fetch(`${baseUrl}/api/v1/audit-match`, {
+        method: 'POST',
+        headers: { origin: 'https://ainfo.dev', 'content-type': 'application/json' },
+        body: JSON.stringify({ entries: [{ id: 'e0', slug: 'mcp-ainfo-dev' }] }),
+      });
+      assert.equal(unavail.status, 503);
+    });
+
+    // 11) Direct logEvent() redaction test across all FORBIDDEN_NORMALIZED_KEYS (incl. hyphen/underscore/case/nested)
+    const beforeDirect = capturedLogs.length;
+    logEvent('test.redaction', {
+      safeCount: 7,
+      env: 'LEAK_ENV',
+      ENVIRONMENT: 'LEAK_ENVIRONMENT',
+      headers: 'LEAK_HEADERS',
+      http_headers: 'LEAK_HTTPHEADERS',
+      args: 'LEAK_ARGS',
+      command: 'LEAK_COMMAND',
+      url: 'LEAK_URL',
+      'server-url': 'LEAK_SERVERURL',
+      httpUrl: 'LEAK_HTTPURL',
+      remote_url: 'LEAK_REMOTEURL',
+      rawConfig: 'LEAK_RAWCONFIG',
+      raw_body: 'LEAK_RAWBODY',
+      payload: 'LEAK_PAYLOAD',
+      body: 'LEAK_BODY',
+      unmatched: 'LEAK_UNMATCHED',
+      queries: 'LEAK_QUERIES',
+      identifiers: 'LEAK_IDENTIFIERS',
+      entries: 'LEAK_ENTRIES',
+      dsn: 'LEAK_DSN',
+      connection_string: 'LEAK_CONNSTR',
+      credentials: 'LEAK_CREDS1',
+      creds: 'LEAK_CREDS2',
+      bearer: 'LEAK_BEARER',
+      private_key: 'LEAK_PRIVKEY',
+      accessKey: 'LEAK_ACCESSKEY',
+      client_secret: 'LEAK_CLIENTSECRET',
+      file_path: 'LEAK_FILEPATH',
+      cwd: 'LEAK_CWD',
+      home_dir: 'LEAK_HOMEDIR',
+      user_name: 'LEAK_USERNAME',
+      oauth: 'LEAK_OAUTH',
+      session_token: 'LEAK_SESSIONTOKEN',
+      'x-api-key': 'LEAK_XAPIKEY',
+      package_id: 'LEAK_PACKAGEID',
+      url_origin_path: 'LEAK_URLORIGINPATH',
+      nested: {
+        API_KEY: 'LEAK_NESTED_APIKEY',
+        'server-url': 'LEAK_NESTED_SERVERURL',
+        safeInner: 'ok',
+      },
+    });
+    const redactionLine = capturedLogs.slice(beforeDirect).join('\n');
+    assert.equal(redactionLine.includes('LEAK_'), false, `logEvent leaked forbidden field: ${redactionLine}`);
+    const parsedDirect = JSON.parse(redactionLine);
+    assert.equal(parsedDirect.safeCount, 7);
+    assert.equal(parsedDirect.nested.safeInner, 'ok');
+  } finally {
+    console.log = origLog;
+  }
+
+  const allLogs = capturedLogs.join('\n');
+  assert.equal(allLogs.includes('SENTINEL_SECRET_999'), false);
+});
+
+test('14. /item/:slug checklist & related entries, trust pages, discovery, MCP_TOOLS & check-stack compatibility', async () => {
+  const origCwd = process.cwd();
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ainfo-srv14-cwd-'));
+  const seededDir = await createSeededDir([
+    makeRecord({
+      slug: 'mcp-heavy-cloudflare',
+      name: 'Cloudflare Heavy MCP',
+      provider: 'com.cloudflare',
+      registryId: 'com.cloudflare/heavy-mcp',
+      sourceUrl: 'https://github.com/cloudflare/heavy-mcp',
+      description: 'Cloudflare workers analytics heavy MCP server.',
+      tags: ['cloudflare', 'workers', 'analytics'],
+      transport: 'stdio',
+      license: '',
+      startupTokens: 3200,
+      overallScore: 58,
+      grade: 'D',
+      collisionTools: ['search'],
+      tools: [{ name: 'search', description: 'Search', tokens: 300, isCollisionProne: true }],
+      toolCount: 1,
+    }),
+    makeRecord({
+      slug: 'skill-cf-lean-tier1',
+      name: 'Cloudflare Workers Lean Skill',
+      kind: 'skill',
+      provider: 'cloudflare',
+      sourceUrl: 'https://github.com/cloudflare/skills',
+      transport: 'markdown',
+      measurementMethod: 'static-skill-md',
+      startupTokens: 60,
+      overallScore: 98,
+      grade: 'A+',
+      tools: [],
+      toolCount: 0,
+      collisionTools: [],
+    }),
+    makeRecord({
+      slug: 'mcp-kw-workers-est',
+      name: 'Workers Analytics Lite MCP',
+      provider: 'est.example',
+      sourceUrl: 'https://github.com/example/workers-lite',
+      description: 'Cloudflare workers analytics lightweight server.',
+      tags: ['cloudflare', 'workers', 'analytics'],
+      measurementMethod: 'registry-metadata',
+      estimated: true,
+      startupTokens: 420,
+      overallScore: 82,
+      grade: 'B',
+      tools: [],
+      toolCount: 0,
+      collisionTools: [],
+    }),
+    makeRecord({
+      slug: 'skill-optimal-lean',
+      name: 'Optimal Lean Skill',
+      kind: 'skill',
+      provider: 'example',
+      sourceUrl: 'https://github.com/example/optimal-skill',
+      transport: 'markdown',
+      measurementMethod: 'static-skill-md',
+      license: 'MIT',
+      startupTokens: 42,
+      activationTokens: 200,
+      overallScore: 99,
+      grade: 'A+',
+      tools: [],
+      toolCount: 0,
+      collisionTools: [],
+      findings: [],
+    }),
+    makeRecord({
+      slug: 'skill-contested-64',
+      name: 'Contested 64-tok Skill',
+      kind: 'skill',
+      provider: 'example',
+      sourceUrl: 'https://github.com/example/contested-64',
+      transport: 'markdown',
+      measurementMethod: 'static-skill-md',
+      startupTokens: 64,
+      activationTokens: 200,
+      efficiencyScore: 100,
+      securityScore: 55,
+      ergonomicsScore: 100,
+      overallScore: 45,
+      grade: 'F',
+      tools: [],
+      toolCount: 0,
+      collisionTools: [],
+      findings: [{ severity: 'critical', code: 'PROMPT_INJECTION_OVERRIDE', message: 'Pattern matched' }],
+    }),
+  ]);
+
+  try {
+    fs.mkdirSync(path.join(workDir, 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workDir, 'config', 'contested.json'),
+      JSON.stringify({
+        entries: [
+          {
+            slug: 'skill-contested-64',
+            findingCodes: ['PROMPT_INJECTION_OVERRIDE'],
+            since: '2027-01-01',
+          },
+        ],
+      }),
+    );
+    process.chdir(workDir);
+
+    await withServer({ seededDir }, async ({ baseUrl }) => {
+      // 1) Heavy MCP /item/:slug: checklist + related lower-token entries + craft hygiene
+      const heavyRes = await fetch(`${baseUrl}/item/mcp-heavy-cloudflare`);
+      assert.equal(heavyRes.status, 200);
+      const heavyHtml = await heavyRes.text();
+      assert.ok(heavyHtml.includes('How to improve this score'));
+      assert.ok(
+        heavyHtml.includes(
+          "Illustrative impact under ainfo.dev's current deterministic formula (40% Efficiency, 35% Security, 25% Ergonomics). Actual score depends on a full re-scan. Completing this checklist does not certify security or safety.",
+        ),
+      );
+      assert.ok(heavyHtml.includes('/dispute?slug=mcp-heavy-cloudflare'));
+      assert.ok(heavyHtml.includes('#badge-h'));
+
+      assert.ok(heavyHtml.includes('Related lower-token entries'));
+      assert.ok(
+        heavyHtml.includes(
+          'Automated metadata and keyword matches from this snapshot. Verify feature parity and compatibility before switching. Not an endorsement or drop-in replacement.',
+        ),
+      );
+      const tier1Idx = heavyHtml.indexOf('Same provider');
+      const tier2Idx = heavyHtml.indexOf('Keyword match');
+      assert.ok(tier1Idx > 0 && tier2Idx > tier1Idx, 'Tier 1 must appear before Tier 2');
+      assert.ok(heavyHtml.includes('Estimated'));
+      assert.match(heavyHtml, /~420 tok/);
+
+      // Craft hygiene on /item/:slug HTML & new sections
+      assert.doesNotMatch(
+        heavyHtml,
+        /linear-gradient|box-shadow|text-transform:\s*uppercase|font-style:\s*italic|font-weight:\s*(?:800|900)/i,
+      );
+      const improveSec = /<section aria-labelledby="improve-h">[\s\S]*?<\/section>/.exec(heavyHtml)?.[0] || '';
+      const relatedSec = /<section aria-labelledby="related-h">[\s\S]*?<\/section>/.exec(heavyHtml)?.[0] || '';
+      assert.ok(improveSec && relatedSec);
+      assert.equal(/[—–·→]/.test(improveSec), false, 'improve-h section contains forbidden punctuation');
+      assert.equal(/[—–·→]/.test(relatedSec), false, 'related-h section contains forbidden punctuation');
+
+      // 2) Lean A+ hides Related lower-token entries and shows optimal box
+      const optHtml = await (await fetch(`${baseUrl}/item/skill-optimal-lean`)).text();
+      assert.ok(optHtml.includes('No actionable deductions in this snapshot.'));
+      assert.equal(optHtml.includes('Related lower-token entries'), false);
+
+      // 3) Under-review 64-tok skill hides Related lower-token entries and shows neutral pending review state
+      const revHtml = await (await fetch(`${baseUrl}/item/skill-contested-64`)).text();
+      assert.ok(revHtml.includes('Pending review'));
+      assert.match(revHtml, /under maintainer review/i);
+      assert.equal(revHtml.includes('Related lower-token entries'), false);
+
+      // 4) Trust pages: /privacy, /terms, /methodology
+      const privHtml = await (await fetch(`${baseUrl}/privacy`)).text();
+      assert.ok(privHtml.includes('Stack auditor (/audit)'));
+      assert.ok(privHtml.includes('0 ms persisted'));
+
+      const termsHtml = await (await fetch(`${baseUrl}/terms`)).text();
+      assert.ok(termsHtml.includes('automated informational metadata matches'));
+      assert.ok(termsHtml.includes('Cognition AI, Inc.'));
+
+      const methHtml = await (await fetch(`${baseUrl}/methodology`)).text();
+      assert.ok(methHtml.includes('Stack auditor, checklist, and related entries'));
+      assert.ok(methHtml.includes('zero paid placement'));
+
+      // 5) Discovery & navigation: /sitemap.xml, /llms.txt, GET /
+      const sitemap = await (await fetch(`${baseUrl}/sitemap.xml`)).text();
+      assert.ok(sitemap.includes('<loc>https://ainfo.dev/audit</loc>'));
+
+      const llms = await (await fetch(`${baseUrl}/llms.txt`)).text();
+      assert.ok(llms.includes('https://ainfo.dev/audit'));
+      assert.ok(llms.includes('POST https://ainfo.dev/api/v1/audit-match'));
+      assert.ok(llms.includes('POST https://ainfo.dev/api/v1/check-stack'));
+
+      const homeHtml = await (await fetch(`${baseUrl}/`)).text();
+      assert.ok(homeHtml.includes('href="/audit"'));
+
+      // 6) MCP_TOOLS startup tokens regression guard & check-stack compatibility
+      assert.equal(getMcpStartupTokens(), 304);
+      assert.equal(getMcpStartupTokens(), countJsonTokens(MCP_TOOLS));
+
+      const csRes = await fetch(`${baseUrl}/api/v1/check-stack`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slugs: ['mcp-sample-measured', 'mcp-estimated-demo'] }),
+      });
+      assert.equal(csRes.status, 200);
+      assert.equal(csRes.headers.get('access-control-allow-origin'), '*');
+      const csJson = await csRes.json();
+      assert.equal(csJson.matched.length, 2);
+      assert.equal(csJson.totalStartupTokens, 1620);
+    });
+  } finally {
+    process.chdir(origCwd);
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(seededDir, { recursive: true, force: true });
+  }
 });

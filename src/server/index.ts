@@ -3,6 +3,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
+  ALLOWED_AUDIT_ENTRY_KEYS,
+  hasForbiddenAuditKeys,
+  MAX_AUDIT_ENTRIES,
+  MAX_AUDIT_SERVER_BYTES,
+  sanitizeServerDescriptor,
+} from '../audit-sanitizer.js';
+import {
   DEFAULT_CONTACT_EMAIL,
   GITHUB_REPO_URL,
   HEURISTIC_DISCLAIMER,
@@ -11,8 +18,14 @@ import {
   RATE_LIMITS,
 } from '../constants.js';
 import { getMcpStartupTokens, MCP_TOOLS } from '../mcp-tools.js';
-import type { ExtensionKind } from '../types.js';
+import {
+  RELATED_LIMIT_AUDIT_ROW,
+  RELATED_LIMIT_ITEM_PAGE,
+  shouldShowRelatedLeaner,
+} from '../recommendations.js';
+import type { ExtensionKind, SanitizedAuditEntry } from '../types.js';
 import { APP_JS } from './app-js.js';
+import { AUDIT_JS } from './audit-js.js';
 import { escapeXml, renderBadgeSvg, renderStatusBadgeSvg } from './badge-svg.js';
 import { CatalogStore } from './catalog-store.js';
 import { logEvent } from './logger.js';
@@ -20,6 +33,7 @@ import { handleMcpRequest } from './mcp-handler.js';
 import { extractClientIp, RateLimiter, type RouteGroup } from './rate-limiter.js';
 import { THEME_INIT_JS } from './theme-init-js.js';
 import {
+  renderAuditHtml,
   renderDetailHtml,
   renderDisputeHtml,
   renderHomeHtml,
@@ -271,6 +285,10 @@ export function createAppServer(options?: AppServerOptions): http.Server {
     res: http.ServerResponse,
     routeGroup: RouteGroup,
     isBadge = false,
+    corsOptions?: {
+      corsOriginOverride?: string | null;
+      extraCorsHeaders?: Record<string, string>;
+    },
   ): { allowed: boolean; headers: Record<string, string> } {
     const rl = rateLimiter.checkRequest(routeGroup, req, trustProxy);
     const headers = rateLimiter.getHeaderMap(rl);
@@ -288,6 +306,12 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           { cacheControl: 'no-store', extraHeaders: headers },
         );
       } else {
+        const corsOrigin =
+          corsOptions && 'corsOriginOverride' in corsOptions
+            ? corsOptions.corsOriginOverride
+            : routeGroup === 'waitlist'
+              ? null
+              : '*';
         sendJson(
           req,
           res,
@@ -296,8 +320,8 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           isProd,
           {
             cacheControl: 'no-store',
-            corsOrigin: routeGroup === 'waitlist' ? null : '*',
-            extraHeaders: headers,
+            corsOrigin,
+            extraHeaders: { ...headers, ...corsOptions?.extraCorsHeaders },
           },
         );
       }
@@ -443,6 +467,299 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           cacheControl: 'no-store',
           corsOrigin: origin,
           extraHeaders: { ...rl.headers, Vary: 'Origin' },
+        });
+        return;
+      }
+
+      // 0b. Same-origin /api/v1/audit-match (no ACAO: *, fail-closed descriptor allowlist)
+      if (pathname === '/api/v1/audit-match') {
+        if (method === 'OPTIONS') {
+          const origin = isAllowedWaitlistOrigin(req);
+          if (!origin) {
+            sendJson(req, res, 403, { error: 'Origin not allowed' }, isProd, {
+              cacheControl: 'no-store',
+              corsOrigin: null,
+              extraHeaders: { Vary: 'Origin', 'Referrer-Policy': 'no-referrer' },
+            });
+            return;
+          }
+          res.writeHead(204, {
+            ...securityHeaders(req, 'json', isProd),
+            'Access-Control-Allow-Origin': origin,
+            Vary: 'Origin',
+            'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+            'Referrer-Policy': 'no-referrer',
+            'Cache-Control': 'no-store',
+          });
+          res.end();
+          return;
+        }
+
+        if (method !== 'POST') {
+          sendJson(req, res, 405, { error: 'Method Not Allowed' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: null,
+            extraHeaders: {
+              Allow: 'POST, OPTIONS',
+              Vary: 'Origin',
+              'Referrer-Policy': 'no-referrer',
+            },
+          });
+          return;
+        }
+
+        const origin = isAllowedWaitlistOrigin(req);
+        if (!origin) {
+          sendJson(req, res, 403, { error: 'Origin not allowed' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: null,
+            extraHeaders: { Vary: 'Origin', 'Referrer-Policy': 'no-referrer' },
+          });
+          return;
+        }
+
+        const rl = enforceRateLimit(req, res, 'check-stack', false, {
+          corsOriginOverride: origin,
+          extraCorsHeaders: { Vary: 'Origin', 'Referrer-Policy': 'no-referrer' },
+        });
+        if (!rl.allowed) return;
+
+        const auditHeaders = {
+          ...rl.headers,
+          Vary: 'Origin',
+          'Referrer-Policy': 'no-referrer',
+        };
+
+        if (!store.isReady()) {
+          sendJson(req, res, 503, { error: 'Catalog temporarily unavailable' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: origin,
+            extraHeaders: auditHeaders,
+          });
+          return;
+        }
+
+        let raw: string;
+        try {
+          raw = await readBody(req, MAX_AUDIT_SERVER_BYTES);
+        } catch (err) {
+          if (err instanceof PayloadTooLargeError) {
+            sendJson(req, res, 413, { error: 'Payload too large' }, isProd, {
+              cacheControl: 'no-store',
+              corsOrigin: origin,
+              extraHeaders: { ...auditHeaders, Connection: 'close' },
+            });
+            return;
+          }
+          throw err;
+        }
+
+        const ct = String(req.headers['content-type'] || '').toLowerCase();
+        if (!ct.includes('application/json')) {
+          sendJson(req, res, 400, { error: 'Content-Type must be application/json' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: origin,
+            extraHeaders: auditHeaders,
+          });
+          return;
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw || '{}');
+        } catch {
+          sendJson(req, res, 400, { error: 'Invalid JSON body' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: origin,
+            extraHeaders: auditHeaders,
+          });
+          return;
+        }
+
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendJson(req, res, 400, { error: 'Invalid JSON body' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: origin,
+            extraHeaders: auditHeaders,
+          });
+          return;
+        }
+
+        if (hasForbiddenAuditKeys(parsed)) {
+          sendJson(
+            req,
+            res,
+            400,
+            {
+              error:
+                'Raw configuration objects or credential fields are not accepted. Send sanitized descriptors only.',
+            },
+            isProd,
+            {
+              cacheControl: 'no-store',
+              corsOrigin: origin,
+              extraHeaders: auditHeaders,
+            },
+          );
+          return;
+        }
+
+        const bodyObj = parsed as Record<string, unknown>;
+        for (const k of Object.keys(bodyObj)) {
+          if (k !== 'entries' && k !== 'contextWindow') {
+            sendJson(
+              req,
+              res,
+              400,
+              {
+                error:
+                  'Raw configuration objects or credential fields are not accepted. Send sanitized descriptors only.',
+              },
+              isProd,
+              {
+                cacheControl: 'no-store',
+                corsOrigin: origin,
+                extraHeaders: auditHeaders,
+              },
+            );
+            return;
+          }
+        }
+
+        let contextWindow: 128000 | 200000 | 1000000 = 200000;
+        if (bodyObj.contextWindow !== undefined) {
+          if (
+            bodyObj.contextWindow !== 128000 &&
+            bodyObj.contextWindow !== 200000 &&
+            bodyObj.contextWindow !== 1000000
+          ) {
+            sendJson(
+              req,
+              res,
+              400,
+              { error: 'contextWindow must be 128000, 200000, or 1000000.' },
+              isProd,
+              {
+                cacheControl: 'no-store',
+                corsOrigin: origin,
+                extraHeaders: auditHeaders,
+              },
+            );
+            return;
+          }
+          contextWindow = bodyObj.contextWindow;
+        }
+
+        if (
+          !Array.isArray(bodyObj.entries) ||
+          bodyObj.entries.length < 1 ||
+          bodyObj.entries.length > MAX_AUDIT_ENTRIES
+        ) {
+          sendJson(
+            req,
+            res,
+            400,
+            { error: `Provide between 1 and ${MAX_AUDIT_ENTRIES} sanitized entries.` },
+            isProd,
+            {
+              cacheControl: 'no-store',
+              corsOrigin: origin,
+              extraHeaders: auditHeaders,
+            },
+          );
+          return;
+        }
+
+        const allowedEntryKeySet = new Set<string>(ALLOWED_AUDIT_ENTRY_KEYS);
+        const sanitizedEntries: SanitizedAuditEntry[] = [];
+        for (const rawEntry of bodyObj.entries) {
+          if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+            sendJson(
+              req,
+              res,
+              400,
+              {
+                error:
+                  'Raw configuration objects or credential fields are not accepted. Send sanitized descriptors only.',
+              },
+              isProd,
+              {
+                cacheControl: 'no-store',
+                corsOrigin: origin,
+                extraHeaders: auditHeaders,
+              },
+            );
+            return;
+          }
+          for (const ek of Object.keys(rawEntry as Record<string, unknown>)) {
+            if (!allowedEntryKeySet.has(ek)) {
+              sendJson(
+                req,
+                res,
+                400,
+                {
+                  error:
+                    'Raw configuration objects or credential fields are not accepted. Send sanitized descriptors only.',
+                },
+                isProd,
+                {
+                  cacheControl: 'no-store',
+                  corsOrigin: origin,
+                  extraHeaders: auditHeaders,
+                },
+              );
+              return;
+            }
+          }
+          const { entry } = sanitizeServerDescriptor(rawEntry);
+          if (entry) {
+            sanitizedEntries.push(entry);
+          }
+        }
+
+        if (sanitizedEntries.length === 0) {
+          sendJson(req, res, 400, { error: 'No valid sanitized descriptors found.' }, isProd, {
+            cacheControl: 'no-store',
+            corsOrigin: origin,
+            extraHeaders: auditHeaders,
+          });
+          return;
+        }
+
+        const result = store.matchConfigEntries(sanitizedEntries, {
+          contextWindow,
+          relatedLimit: RELATED_LIMIT_AUDIT_ROW,
+        });
+
+        let exactCount = 0;
+        let urlCount = 0;
+        let packageCount = 0;
+        for (const m of result.matched) {
+          if (m.confidence === 'exact') exactCount++;
+          else if (m.confidence === 'url') urlCount++;
+          else if (m.confidence === 'package') packageCount++;
+        }
+
+        logEvent('ainfo.audit_run', {
+          route: 'audit',
+          entryCount: sanitizedEntries.length,
+          exactCount,
+          urlCount,
+          packageCount,
+          fuzzyCount: result.fuzzy.length,
+          unmatchedCount: result.unmatched.length,
+          collisionCount: result.collisions.length,
+          hasEstimated: result.hasEstimated,
+          stackGrade: result.stackGrade,
+          contextWindow,
+          durationMs: Date.now() - reqStartMs,
+        });
+
+        sendJson(req, res, 200, result, isProd, {
+          cacheControl: 'no-store',
+          corsOrigin: origin,
+          extraHeaders: auditHeaders,
         });
         return;
       }
@@ -907,6 +1224,17 @@ export function createAppServer(options?: AppServerOptions): http.Server {
         return;
       }
 
+      if (pathname === '/audit.js') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          rejectMethodNotAllowed(req, res, 'GET, HEAD');
+          return;
+        }
+        sendBody(req, res, 200, 'js', 'application/javascript; charset=utf-8', AUDIT_JS, isProd, {
+          cacheControl: 'public, max-age=3600',
+        });
+        return;
+      }
+
       // 6. Machine-readable llms.txt + SEO robots.txt + sitemap.xml
       if (pathname === '/llms.txt') {
         if (method !== 'GET' && method !== 'HEAD') {
@@ -925,6 +1253,10 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           'POST https://ainfo.dev/mcp',
           `Tools: ${MCP_TOOLS.map((t) => t.name).join(', ')}`,
           '',
+          '## Stack Auditor (Web UI)',
+          '- https://ainfo.dev/audit (client-side secret stripping in volatile browser memory before explicit submission)',
+          `- POST https://ainfo.dev/api/v1/audit-match (same-origin browser endpoint only; sanitized descriptors only, max ${MAX_AUDIT_ENTRIES} entries, max 32 KB; CLI callers should use POST https://ainfo.dev/api/v1/check-stack)`,
+          '',
           '## Public REST API',
           '- GET https://ainfo.dev/api/v1/search?q=<query>&kind=<mcp|skill|plugin|agent>&max_tokens=<n>&min_security=<n>',
           '- GET https://ainfo.dev/api/v1/items/<slug>',
@@ -940,7 +1272,7 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           '',
           '## Rate Limits (Per IP HMAC Key)',
           `- Search / Items / Stats: ${RATE_LIMITS.searchPerMin} req/min`,
-          `- Stack Check: ${RATE_LIMITS.checkStackPerMin} req/min`,
+          `- Stack Check / Audit Match: ${RATE_LIMITS.checkStackPerMin} req/min`,
           `- Remote MCP: ${RATE_LIMITS.mcpPerMin} req/min`,
           `- SVG Badges: ${RATE_LIMITS.badgePerMin} req/min`,
           '',
@@ -984,6 +1316,7 @@ export function createAppServer(options?: AppServerOptions): http.Server {
         const slugs = store.listAllSlugs(5000);
         const urls = [
           'https://ainfo.dev/',
+          'https://ainfo.dev/audit',
           'https://ainfo.dev/methodology',
           'https://ainfo.dev/dispute',
           'https://ainfo.dev/privacy',
@@ -1072,7 +1405,32 @@ export function createAppServer(options?: AppServerOptions): http.Server {
         return;
       }
 
-      // 8. Legal, Trust & Waitlist Landing Pages
+      // 8. Legal, Trust, Auditor & Waitlist Landing Pages
+      if (pathname === '/audit') {
+        if (method !== 'GET' && method !== 'HEAD') {
+          rejectMethodNotAllowed(req, res, 'GET, HEAD');
+          return;
+        }
+        logEvent('ainfo.legal_page_view', { page: 'audit' });
+        sendBody(
+          req,
+          res,
+          200,
+          'html',
+          'text/html; charset=utf-8',
+          renderAuditHtml(buildSiteContext()),
+          isProd,
+          {
+            cacheControl: 'no-store',
+            extraHeaders: {
+              'Referrer-Policy': 'no-referrer',
+              'Permissions-Policy': 'clipboard-read=()',
+            },
+          },
+        );
+        return;
+      }
+
       if (pathname === '/methodology') {
         if (method !== 'GET' && method !== 'HEAD') {
           rejectMethodNotAllowed(req, res, 'GET, HEAD');
@@ -1365,7 +1723,11 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           contested: Boolean(item.reviewStatus),
         });
 
-        sendBody(req, res, 200, 'html', 'text/html; charset=utf-8', renderDetailHtml(item, ctx), isProd, {
+        const related = shouldShowRelatedLeaner(item)
+          ? store.findRelatedLeaner(item, RELATED_LIMIT_ITEM_PAGE)
+          : [];
+
+        sendBody(req, res, 200, 'html', 'text/html; charset=utf-8', renderDetailHtml(item, ctx, related), isProd, {
           cacheControl: 'public, max-age=300',
         });
         return;
@@ -1399,10 +1761,22 @@ export function createAppServer(options?: AppServerOptions): http.Server {
     } catch (err) {
       logEvent('ainfo.server_error', {
         path: pathname,
-        message: err instanceof Error ? err.message : 'Internal Server Error',
+        message:
+          pathname === '/api/v1/audit-match'
+            ? 'Audit match handler error'
+            : err instanceof Error
+              ? err.message
+              : 'Internal Server Error',
       });
       if (!res.headersSent) {
-        sendJson(req, res, 500, { error: 'Internal Server Error' }, isProd, { cacheControl: 'no-store' });
+        const isAuditMatch = pathname === '/api/v1/audit-match';
+        sendJson(req, res, 500, { error: 'Internal Server Error' }, isProd, {
+          cacheControl: 'no-store',
+          corsOrigin: isAuditMatch ? null : '*',
+          ...(isAuditMatch
+            ? { extraHeaders: { Vary: 'Origin', 'Referrer-Policy': 'no-referrer' } }
+            : {}),
+        });
       } else if (!res.writableEnded) {
         res.end();
       }

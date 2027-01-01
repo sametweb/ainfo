@@ -49,6 +49,13 @@ const NEUTRAL_MESSAGES = {
     'Static regex matched flags that disable TLS verification or git hooks (`--no-verify`, `--insecure`, `curl -k`); inspect context before use.',
 } as const;
 
+export const SECURITY_BASELINE = 76;
+export const DECLARED_LICENSE_BONUS = 6;
+export const REMOTE_HTTPS_BONUS = 6;
+export const INSECURE_HTTP_PENALTY = 20;
+export const LOCAL_STDIO_PENALTY = 12;
+export const BUNDLED_SCRIPTS_PENALTY = 8;
+
 const RISK_PATTERNS: Array<{
   regex: RegExp;
   severity: SecurityFinding['severity'];
@@ -99,6 +106,12 @@ const RISK_PATTERNS: Array<{
   },
 ];
 
+export const RISK_PATTERN_PENALTIES: Readonly<
+  Record<string, { severity: SecurityFinding['severity']; penalty: number }>
+> = Object.fromEntries(
+  RISK_PATTERNS.map((rule) => [rule.code, { severity: rule.severity, penalty: rule.penalty }]),
+);
+
 function matchesOfficialSkillRepo(registryId: string | undefined, sourceUrl: string | undefined): boolean {
   const normRegId = (registryId || '').trim().toLowerCase();
   const normSource = (sourceUrl || '').trim().toLowerCase();
@@ -129,11 +142,11 @@ export function auditSecurity(input: SecurityAuditInput): {
   securityScore: number;
   findings: SecurityFinding[];
 } {
-  let score = 76;
+  let score = SECURITY_BASELINE;
   const findings: SecurityFinding[] = [];
 
   if (input.license && input.license.trim() && input.license.trim().toUpperCase() !== 'NOASSERTION') {
-    score += 6;
+    score += DECLARED_LICENSE_BONUS;
     findings.push({
       severity: 'info',
       code: 'DECLARED_LICENSE',
@@ -162,9 +175,9 @@ export function auditSecurity(input: SecurityAuditInput): {
 
   // Transport profile
   if (input.transport === 'remote-http') {
-    score += 6;
+    score += REMOTE_HTTPS_BONUS;
     if (input.remoteUrl && !input.remoteUrl.startsWith('https://')) {
-      score -= 20;
+      score -= INSECURE_HTTP_PENALTY;
       findings.push({
         severity: 'high',
         code: 'INSECURE_HTTP_ENDPOINT',
@@ -178,7 +191,7 @@ export function auditSecurity(input: SecurityAuditInput): {
       });
     }
   } else if (input.transport === 'stdio') {
-    score -= 12;
+    score -= LOCAL_STDIO_PENALTY;
     findings.push({
       severity: 'medium',
       code: 'LOCAL_STDIO_EXECUTION',
@@ -187,7 +200,7 @@ export function auditSecurity(input: SecurityAuditInput): {
   } else if (input.transport === 'markdown') {
     score += 4;
     if (input.hasScripts) {
-      score -= 8;
+      score -= BUNDLED_SCRIPTS_PENALTY;
       findings.push({
         severity: 'medium',
         code: 'BUNDLED_SCRIPTS',

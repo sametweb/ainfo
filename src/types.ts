@@ -135,3 +135,82 @@ export interface StackCheckResult {
   stackGrade: Grade;
   recommendations: string[];
 }
+
+export type AuditMatchConfidence = 'exact' | 'url' | 'package' | 'name-fuzzy';
+
+export interface SanitizedAuditEntry {
+  id: string;
+  name?: string;
+  slug?: string;
+  urlOriginPath?: string;
+  packageId?: string;
+  repo?: string;
+}
+
+export interface RelatedEntry {
+  slug: string;
+  name: string;
+  kind: ExtensionKind;
+  provider: string;
+  transport: TransportType;
+  startupTokens: number;
+  overallScore: number;
+  grade: Grade;
+  estimated: boolean;
+  measurementMethod: MeasurementMethod;
+  matchReason: 'same-repo' | 'same-provider' | 'keyword';
+  tokenDelta: number;
+}
+
+export interface AuditMatchedRecord {
+  id: string;
+  inputLabel: string;
+  confidence: AuditMatchConfidence;
+  includedByDefault: boolean;
+  item: ExtensionRecord;
+  related: RelatedEntry[];
+}
+
+export interface AuditUnmatchedEntry {
+  id: string;
+  label: string;
+}
+
+export interface AuditMatchResponse {
+  matched: AuditMatchedRecord[];
+  fuzzy: AuditMatchedRecord[];
+  unmatched: AuditUnmatchedEntry[];
+  contextWindow: 128000 | 200000 | 1000000;
+  snapshotDate: string | null;
+  totalStartupTokens: number;
+  totalActivationTokens: number;
+  totalTools: number;
+  estimatedCount: number;
+  hasEstimated: boolean;
+  estCostPer1kTurnsSonnetUsd: number;
+  estCostPer1kTurnsOpusUsd: number;
+  collisions: Array<{ toolName: string; extensions: string[] }>;
+  stackGrade: Grade;
+}
+
+export interface ImprovementStep {
+  id: string;
+  category: 'measurement' | 'efficiency' | 'ergonomics' | 'security' | 'metadata';
+  title: string;
+  detail: string;
+  axisLabel: string;
+  categoryDelta: number;
+  estimatedOverallDelta: number;
+  cappedBy?: 'estimated' | 'critical';
+  status: 'actionable' | 'under-review' | 'info';
+  actionHref?: string;
+  actionLabel?: string;
+}
+
+export interface ImprovementChecklist {
+  isOptimal: boolean;
+  currentGrade: Grade;
+  currentScore: number;
+  capNotice: string | null;
+  steps: ImprovementStep[];
+}
