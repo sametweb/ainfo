@@ -1,0 +1,210 @@
+{
+  "version": "2027-01-01T05-45-47-075Z",
+  "generatedAt": "2027-01-01T05:45:47.100Z",
+  "sqliteObject": "releases/2027-01-01T05-45-47-075Z/catalog.sqlite",
+  "jsonObject": "releases/2027-01-01T05-45-47-075Z/catalog.json.gz",
+  "totalItems": 388,
+  "stats": {
+    "total": 388,
+    "byKind": {
+      "mcp": 209,
+      "skill": 144,
+      "plugin": 30,
+      "agent": 5
+    },
+    "avgStartupTokens": 2067,
+    "medianStartupTokens": 404,
+    "gradeDistribution": {
+      "A+": 268,
+      "A": 80,
+      "B": 22,
+      "C": 2,
+      "D": 15,
+      "F": 1
+    },
+    "topBloated": [
+      {
+        "slug": "mcp-ai-4lines-3d-floor-plans",
+        "name": "3d-floor-plans",
+        "kind": "mcp",
+        "startupTokens": 167058,
+        "grade": "F"
+      },
+      {
+        "slug": "mcp-ai-01010101-evidence-receipt",
+        "name": "evidence-receipt",
+        "kind": "mcp",
+        "startupTokens": 46359,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-01010101-tools-capability-map",
+        "name": "tools-capability-map",
+        "kind": "mcp",
+        "startupTokens": 46359,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-acubic-acubic",
+        "name": "acubic",
+        "kind": "mcp",
+        "startupTokens": 41968,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ae-brainy-grocery-prices",
+        "name": "grocery-prices",
+        "kind": "mcp",
+        "startupTokens": 31489,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-achurch-church",
+        "name": "church",
+        "kind": "mcp",
+        "startupTokens": 29555,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-1alexander-ai-visibility-tracker",
+        "name": "ai-visibility-tracker",
+        "kind": "mcp",
+        "startupTokens": 27186,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-1alexander-watchfire",
+        "name": "watchfire",
+        "kind": "mcp",
+        "startupTokens": 27186,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ai-a2uicatalog-catalog",
+        "name": "catalog",
+        "kind": "mcp",
+        "startupTokens": 21092,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ac-compare-air-conditioners",
+        "name": "air-conditioners",
+        "kind": "mcp",
+        "startupTokens": 20214,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-africa-divisi-divisi",
+        "name": "divisi",
+        "kind": "mcp",
+        "startupTokens": 16897,
+        "grade": "D"
+      },
+      {
+        "slug": "mcp-ac-newscience-biotech-catalyst-calendar",
+        "name": "biotech-catalyst-calendar",
+        "kind": "mcp",
+        "startupTokens": 15989,
+        "grade": "D"
+      }
+    ],
+    "topLean": [
+      {
+        "slug": "agent-anthropics-comparator",
+        "name": "agents",
+        "kind": "agent",
+        "startupTokens": 5,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-vercel-labs-composition-patterns",
+        "name": "vercel-composition-patterns",
+        "kind": "skill",
+        "startupTokens": 10,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-anthropics-template",
+        "name": "template-skill",
+        "kind": "skill",
+        "startupTokens": 17,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-vercel-labs-react-native-skills",
+        "name": "vercel-react-native-skills",
+        "kind": "skill",
+        "startupTokens": 18,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "agent-stripe-company-researcher",
+        "name": "company-researcher",
+        "kind": "agent",
+        "startupTokens": 19,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-cloudflare-cloudflare-email-service",
+        "name": "cloudflare-email-service",
+        "kind": "skill",
+        "startupTokens": 21,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-cloudflare-durable-objects",
+        "name": "durable-objects",
+        "kind": "skill",
+        "startupTokens": 22,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-cloudflare-workers-best-practices",
+        "name": "workers-best-practices",
+        "kind": "skill",
+        "startupTokens": 25,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-cloudflare-workers-profiling",
+        "name": "workers-profiling",
+        "kind": "skill",
+        "startupTokens": 31,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-expo-expo-dev-client",
+        "name": "expo-dev-client",
+        "kind": "skill",
+        "startupTokens": 36,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-cloudflare-gateway-workers",
+        "name": "gateway-workers",
+        "kind": "skill",
+        "startupTokens": 37,
+        "overallScore": 98,
+        "grade": "A+"
+      },
+      {
+        "slug": "skill-firebase-firebase-auth-basics",
+        "name": "firebase-auth-basics",
+        "kind": "skill",
+        "startupTokens": 37,
+        "overallScore": 98,
+        "grade": "A+"
+      }
+    ]
+  }
+}

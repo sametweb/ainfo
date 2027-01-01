@@ -1,0 +1,152 @@
+import type { ExtensionKind, Grade, SecurityFinding, ToolSummary } from './types.js';
+
+export const GENERIC_COLLISION_TOOL_NAMES = new Set([
+  'search',
+  'query',
+  'fetch',
+  'get',
+  'list',
+  'create',
+  'update',
+  'delete',
+  'read_file',
+  'write_file',
+  'edit_file',
+  'list_files',
+  'run_command',
+  'execute',
+  'get_issue',
+  'create_issue',
+  'list_issues',
+  'get_user',
+  'list_projects',
+  'send_message',
+]);
+
+export function computeEfficiencyScore(kind: ExtensionKind, startupTokens: number, activationTokens: number): number {
+  if (kind === 'mcp') {
+    // MCP tool schemas are injected on EVERY turn (startupTokens)
+    if (startupTokens <= 600) return 100;
+    if (startupTokens <= 1200) return 94;
+    if (startupTokens <= 2500) return 85;
+    if (startupTokens <= 4500) return 72;
+    if (startupTokens <= 8000) return 56;
+    if (startupTokens <= 14000) return 38;
+    return Math.max(10, Math.round(35 - (startupTokens - 14000) / 1000));
+  }
+
+  // Skills / Agents / Plugins use progressive disclosure:
+  // Startup cost = metadata (name + description); Activation cost = full SKILL.md body
+  let score = 100;
+  if (startupTokens > 120) score -= Math.min(25, Math.round((startupTokens - 120) / 12));
+  if (activationTokens > 6000) score -= 30;
+  else if (activationTokens > 3500) score -= 18;
+  else if (activationTokens > 2000) score -= 8;
+  return Math.max(15, Math.min(100, score));
+}
+
+export function computeErgonomicsScore(
+  kind: ExtensionKind,
+  toolCount: number,
+  collisionTools: string[],
+  hasDescription: boolean,
+  hasSourceUrl: boolean,
+  activationTokens: number,
+): number {
+  let score = 92;
+
+  if (!hasDescription) score -= 15;
+  if (!hasSourceUrl) score -= 8;
+
+  if (kind === 'mcp') {
+    if (toolCount > 60) score -= 35;
+    else if (toolCount > 35) score -= 22;
+    else if (toolCount > 20) score -= 10;
+    else if (toolCount >= 2 && toolCount <= 12) score += 6;
+  } else {
+    // Approaching 24 KB (~6,500 tokens) rule truncation cap
+    if (activationTokens > 5800) score -= 20;
+  }
+
+  score -= Math.min(24, collisionTools.length * 6);
+  return Math.max(10, Math.min(100, Math.round(score)));
+}
+
+export function scoreToGrade(score: number): Grade {
+  if (score >= 93) return 'A+';
+  if (score >= 85) return 'A';
+  if (score >= 75) return 'B';
+  if (score >= 65) return 'C';
+  if (score >= 50) return 'D';
+  return 'F';
+}
+
+export function computeScores(params: {
+  kind: ExtensionKind;
+  startupTokens: number;
+  activationTokens: number;
+  tools: ToolSummary[];
+  securityScore: number;
+  findings: SecurityFinding[];
+  hasDescription: boolean;
+  hasSourceUrl: boolean;
+}): {
+  efficiencyScore: number;
+  ergonomicsScore: number;
+  overallScore: number;
+  grade: Grade;
+  collisionTools: string[];
+  verdict: string;
+} {
+  const collisionTools = params.tools
+    .filter((t) => GENERIC_COLLISION_TOOL_NAMES.has(t.name.toLowerCase()))
+    .map((t) => t.name);
+
+  const efficiencyScore = computeEfficiencyScore(
+    params.kind,
+    params.startupTokens,
+    params.activationTokens,
+  );
+  const ergonomicsScore = computeErgonomicsScore(
+    params.kind,
+    params.tools.length,
+    collisionTools,
+    params.hasDescription,
+    params.hasSourceUrl,
+    params.activationTokens,
+  );
+
+  // Weighted composite: Efficiency 40%, Security 35%, Ergonomics 25%
+  let overallScore = Math.round(
+    efficiencyScore * 0.4 + params.securityScore * 0.35 + ergonomicsScore * 0.25,
+  );
+
+  // Critical security finding caps overall score at 45 (Grade F)
+  if (params.findings.some((f) => f.severity === 'critical')) {
+    overallScore = Math.min(overallScore, 45);
+  }
+
+  const grade = scoreToGrade(overallScore);
+
+  let verdict = 'Balanced context footprint and clean architecture.';
+  if (params.findings.some((f) => f.severity === 'critical')) {
+    verdict = 'Critical security or prompt-injection risk detected — audit manually before installing.';
+  } else if (params.kind === 'mcp' && params.startupTokens >= 8000) {
+    verdict = `Heavy context hog (${params.startupTokens.toLocaleString()} tokens/turn) — enable selectively or proxy behind lazy discovery.`;
+  } else if (params.kind === 'mcp' && params.startupTokens <= 1500 && params.securityScore >= 85) {
+    verdict = 'Ultra-lean, agent-friendly MCP safe to keep enabled globally.';
+  } else if (params.kind !== 'mcp' && params.startupTokens <= 90 && params.activationTokens <= 2500) {
+    verdict = 'Clean progressive-disclosure skill with minimal idle context tax.';
+  } else if (params.kind !== 'mcp' && params.activationTokens > 5500) {
+    verdict = 'Large instruction body — consider splitting references to avoid truncation.';
+  }
+
+  return {
+    efficiencyScore,
+    ergonomicsScore,
+    overallScore,
+    grade,
+    collisionTools,
+    verdict,
+  };
+}

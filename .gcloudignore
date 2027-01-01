@@ -1,0 +1,11 @@
+.git
+.gitignore
+node_modules
+src
+*.md
+*.html
+*.css
+*.js
+!dist/**
+.DS_Store
+.env*

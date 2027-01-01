@@ -1,0 +1,27 @@
+{
+  "name": "ainfo-dev",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ainfo.dev — AI Agent Extension Token-Tax & Security Registry (MCPs, Skills, Plugins & Agents) powered by GCS + Cloud Run",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server/index.ts",
+    "start": "node --no-warnings=ExperimentalWarning dist/server/index.js",
+    "pipeline": "tsx src/pipeline/run-pipeline.ts",
+    "pipeline:prod": "node --no-warnings=ExperimentalWarning dist/pipeline/run-pipeline.js",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google-cloud/storage": "^7.16.0",
+    "js-tiktoken": "^1.0.21"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
