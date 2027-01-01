@@ -1,8 +1,35 @@
+import {
+  GITHUB_REPO_URL,
+  HEURISTIC_DISCLAIMER,
+  NON_AFFILIATION_NOTICE,
+  OFFICIAL_SKILL_REPOS,
+  RATE_LIMITS,
+  RECOGNIZED_REVERSE_DNS_PREFIXES,
+  SECURITY_RULES_DOC,
+} from '../constants.js';
 import { estimateCostPer1kTurns } from '../tokenizer.js';
-import type { CatalogManifest, ExtensionRecord, Grade } from '../types.js';
+import type {
+  CatalogManifest,
+  DataSource,
+  ExtensionRecord,
+  Grade,
+  SecurityFinding,
+} from '../types.js';
 
-function esc(s: string): string {
-  return s
+export interface SiteContext {
+  dataSource: DataSource;
+  snapshotVersion: string | null;
+  generatedAt: string | null;
+  totalItems: number;
+  mcpStartupTokens: number;
+  waitlistEnabled: boolean;
+  contactEmail: string;
+  postalAddress: string;
+  githubRepoUrl: string;
+}
+
+function escHtml(s: string): string {
+  return String(s)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -10,533 +37,1377 @@ function esc(s: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function gradeBadgeClass(g: Grade): string {
-  if (g === 'A+' || g === 'A') return 'grade-a';
-  if (g === 'B') return 'grade-b';
-  if (g === 'C') return 'grade-c';
-  if (g === 'D') return 'grade-d';
-  return 'grade-f';
+function safeUrl(url: string): string {
+  const s = String(url || '').trim();
+  if (
+    s.startsWith('https://') ||
+    s.startsWith('http://') ||
+    s.startsWith('mailto:') ||
+    (s.startsWith('/') && !s.startsWith('//')) ||
+    s.startsWith('#')
+  ) {
+    return escHtml(s);
+  }
+  return '#';
+}
+
+function isEstimated(item: ExtensionRecord): boolean {
+  return Boolean(item.estimated || item.measurementMethod === 'registry-metadata');
+}
+
+function isUnderReview(item: ExtensionRecord): boolean {
+  return Boolean(item.reviewStatus && item.reviewStatus.status === 'under-review');
+}
+
+function gradeBadgeClass(g: Grade, underReview = false): string {
+  if (underReview) return 'g-rev';
+  if (g === 'A+' || g === 'A') return 'g-a';
+  if (g === 'B') return 'g-b';
+  if (g === 'C') return 'g-c';
+  if (g === 'D') return 'g-d';
+  return 'g-f';
+}
+
+function snapshotLabel(ctx: SiteContext): string {
+  const datePart = (ctx.generatedAt || ctx.snapshotVersion || '').slice(0, 10);
+  if (ctx.dataSource === 'gcs') {
+    return datePart ? `GCS snapshot ${datePart}` : 'GCS snapshot';
+  }
+  if (ctx.dataSource === 'local-fallback') {
+    return datePart ? `Local snapshot fallback ${datePart}` : 'Local snapshot fallback';
+  }
+  return 'Snapshot unavailable';
+}
+
+function toStringArray(input: unknown): string[] {
+  if (Array.isArray(input)) return input.map((v) => String(v));
+  if (input instanceof Set) return Array.from(input, (v) => String(v));
+  if (input && typeof input === 'object') return Object.keys(input as Record<string, unknown>);
+  return [];
 }
 
 const SHARED_CSS = `
 :root {
-  --bg: #070B12;
-  --surface: #0E1522;
-  --surface-2: #141E30;
-  --border: #1F2D45;
-  --text: #F1F5F9;
-  --muted: #94A3B8;
-  --dim: #64748B;
-  --emerald: #10B981;
-  --blue: #38BDF8;
-  --amber: #F59E0B;
-  --orange: #F97316;
-  --red: #EF4444;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --bg: #FFFFFF;
+  --surface: #F8FAFC;
+  --surface-2: #F1F5F9;
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --text: #0F172A;
+  --muted: #475569;
+  --dim: #58677E;
+  --accent: #2563EB;
+  --accent-ink: #FFFFFF;
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --ok: #047857;
+  --ok-soft: #ECFDF5;
+  --warn: #92400E;
+  --warn-soft: #FFFBEB;
+  --d-tone: #9A3412;
+  --d-soft: #FFF7ED;
+  --info: #1D4ED8;
+  --info-soft: #EFF6FF;
+  --bad: #B91C1C;
+  --bad-soft: #FEF2F2;
+  --overlay: rgba(15, 23, 42, 0.32);
   --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F172A;
+    --surface: #1E293B;
+    --surface-2: #273449;
+    --border: #334155;
+    --border-strong: #475569;
+    --text: #F8FAFC;
+    --muted: #CBD5E1;
+    --dim: #94A3B8;
+    --accent: #60A5FA;
+    --accent-ink: #0F172A;
+    --accent-soft: rgba(96, 165, 250, 0.14);
+    --ok: #34D399;
+    --ok-soft: #132A2E;
+    --warn: #FBBF24;
+    --warn-soft: #2E2718;
+    --d-tone: #FB923C;
+    --d-soft: #2F211B;
+    --info: #7DD3FC;
+    --info-soft: #1A2C42;
+    --bad: #FCA5A5;
+    --bad-soft: #311D25;
+    --overlay: rgba(2, 6, 23, 0.56);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0F172A;
+  --surface: #1E293B;
+  --surface-2: #273449;
+  --border: #334155;
+  --border-strong: #475569;
+  --text: #F8FAFC;
+  --muted: #CBD5E1;
+  --dim: #94A3B8;
+  --accent: #60A5FA;
+  --accent-ink: #0F172A;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --ok: #34D399;
+  --ok-soft: #132A2E;
+  --warn: #FBBF24;
+  --warn-soft: #2E2718;
+  --d-tone: #FB923C;
+  --d-soft: #2F211B;
+  --info: #7DD3FC;
+  --info-soft: #1A2C42;
+  --bad: #FCA5A5;
+  --bad-soft: #311D25;
+  --overlay: rgba(2, 6, 23, 0.56);
+}
+
 * { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; }
 body {
-  background: radial-gradient(900px 420px at 50% -10%, rgba(16,185,129,0.12), transparent 70%), var(--bg);
-  color: var(--text);
-  font-family: var(--sans);
-  line-height: 1.55;
-  min-height: 100vh;
+  background: var(--bg); color: var(--text);
+  font-family: var(--sans); font-size: 16px; line-height: 24px;
+  min-height: 100vh; display: flex; flex-direction: column;
+  -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; text-decoration: none; }
-.wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
-header {
-  position: sticky; top: 0; z-index: 30;
-  background: rgba(7,11,18,0.88); backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
+button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.skip-link {
+  position: absolute; left: -9999px; top: 8px;
+  background: var(--surface); color: var(--text);
+  padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 8px;
+  z-index: 100; font-size: 14px; line-height: 20px;
 }
-.nav { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 16px; }
-.logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 17px; letter-spacing: -0.02em; }
+.skip-link:focus { left: 16px; }
+.wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; width: 100%; }
+.wrap-wide { max-width: 1080px; margin: 0 auto; padding: 0 24px; width: 100%; }
+.prose-wrap { max-width: 72ch; margin: 0 auto; padding: 32px 24px 64px; width: 100%; }
+.mono { font-family: var(--mono); }
+
+header { border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 20; }
+.nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+.logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; line-height: 24px; letter-spacing: -0.02em; color: var(--text); }
 .logo-mark {
-  width: 28px; height: 28px; border-radius: 8px;
-  background: linear-gradient(135deg, #10B981, #38BDF8);
-  color: #070B12; display: grid; place-items: center; font-family: var(--mono); font-size: 13px; font-weight: 900;
+  width: 24px; height: 24px; border-radius: 4px;
+  background: var(--accent); color: var(--accent-ink);
+  display: grid; place-items: center;
+  font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700;
 }
-.nav-links { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
-.nav-links a:hover { color: var(--text); }
-.pill-mcp {
-  font-family: var(--mono); font-size: 12px; color: var(--emerald);
-  background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.35);
-  padding: 5px 10px; border-radius: 999px; cursor: pointer;
+.nav-right { display: flex; align-items: center; gap: 20px; font-size: 14px; line-height: 20px; color: var(--muted); }
+.nav-right a:hover { color: var(--text); }
+.theme-btn, .nav-mcp {
+  background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  font-size: 12px; line-height: 16px; font-weight: 600;
+  padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
-.hero { padding: 42px 0 26px; }
-.eyebrow {
-  display: inline-flex; align-items: center; gap: 8px; font-family: var(--mono);
-  font-size: 12px; color: var(--emerald); background: rgba(16,185,129,0.08);
-  border: 1px solid rgba(16,185,129,0.28); padding: 4px 12px; border-radius: 999px; margin-bottom: 14px;
+.nav-mcp { font-family: var(--mono); }
+.theme-btn:hover, .nav-mcp:hover { border-color: var(--border-strong); }
+
+main { flex: 1; }
+
+/* Home Search-First Hero */
+.hero { text-align: center; padding: 64px 0 40px; }
+.hero h1 {
+  font-size: clamp(28px, 4vw, 40px); line-height: 1.12; font-weight: 700;
+  letter-spacing: -0.03em; max-width: 640px; margin: 0 auto;
 }
-h1 { font-size: clamp(28px, 4.2vw, 44px); font-weight: 850; letter-spacing: -0.03em; line-height: 1.12; }
-.hero p { color: var(--muted); font-size: 16px; max-width: 720px; margin-top: 10px; }
-.stats-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px; margin: 24px 0;
-}
-.stat-card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
-}
-.stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); font-weight: 700; }
-.stat-val { font-size: 24px; font-weight: 800; font-family: var(--mono); margin-top: 4px; }
-.toolbar {
-  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-  background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 12px; margin-bottom: 18px;
-}
+.hero .lead { font-size: 16px; line-height: 24px; color: var(--muted); max-width: 560px; margin: 16px auto 0; }
+.search-shell { position: relative; max-width: 640px; margin: 32px auto 0; }
 .search-input {
-  flex: 1; min-width: 220px; background: var(--bg); border: 1px solid var(--border);
-  border-radius: 10px; padding: 10px 14px; color: var(--text); font-size: 14px; outline: none;
+  width: 100%; height: 52px;
+  background: var(--bg); border: 1px solid var(--border-strong);
+  border-radius: 12px; padding: 12px 16px 12px 44px;
+  font-size: 16px; line-height: 24px; color: var(--text);
 }
-.search-input:focus { border-color: var(--emerald); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip {
-  padding: 7px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
-  background: var(--bg); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+.search-input::placeholder { color: var(--dim); }
+.search-input:focus { border-color: var(--accent); outline: none; }
+.search-icon { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--dim); pointer-events: none; }
+.hero-sub {
+  display: flex; justify-content: center; align-items: center; gap: 16px; flex-wrap: wrap;
+  margin-top: 16px; font-size: 14px; line-height: 20px; color: var(--dim);
 }
-.chip.active { background: var(--emerald); border-color: var(--emerald); color: #070B12; }
-select.sort-select {
-  background: var(--bg); border: 1px solid var(--border); color: var(--text);
-  border-radius: 10px; padding: 8px 12px; font-size: 13px;
+.link-btn {
+  background: transparent; border: none; color: var(--accent); font-size: 14px; line-height: 20px;
+  font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 4px;
 }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(335px, 1fr)); gap: 14px; margin-bottom: 48px; }
-.card {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
-  padding: 16px; display: flex; flex-direction: column; gap: 10px; transition: border-color .15s;
+.link-plain { color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
+.link-plain:hover { color: var(--text); }
+
+/* Quiet Filter Bar */
+.filter-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 16px 0; border-bottom: 1px solid var(--border);
 }
-.card:hover { border-color: #334C73; }
-.card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.kind-tag {
-  font-family: var(--mono); font-size: 10px; font-weight: 800; text-transform: uppercase;
-  padding: 3px 8px; border-radius: 6px; background: var(--surface-2); color: var(--blue); border: 1px solid var(--border);
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.tab {
+  background: transparent; border: none; color: var(--muted);
+  font-size: 14px; line-height: 20px; font-weight: 500;
+  padding: 8px 12px; border-radius: 8px; cursor: pointer;
 }
-.kind-skill { color: #A78BFA; }
-.kind-plugin { color: #F59E0B; }
-.kind-agent { color: #34D399; }
+.tab:hover { color: var(--text); background: var(--surface); }
+.tab.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.sort-select {
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--muted);
+}
+
+.list-meta {
+  font-size: 12px; line-height: 16px; color: var(--dim);
+  padding: 16px 0 8px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+}
+
+/* Spacious Scannable List Rows */
+.row-list { list-style: none; transition: opacity 150ms var(--ease); }
+.row {
+  display: flex; align-items: center; justify-content: space-between; gap: 24px;
+  padding: 20px 8px; border-bottom: 1px solid var(--border);
+}
+.row:hover { background: var(--surface); }
+.row-main { min-width: 0; flex: 1; }
+.row-title-link {
+  display: inline-block; font-size: 16px; line-height: 24px; font-weight: 600; color: var(--text);
+}
+.row-title-link:hover { color: var(--accent); }
+.row-desc { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 4px; max-width: 520px; }
+.row-meta {
+  font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim);
+  margin-top: 4px; display: flex; gap: 12px; flex-wrap: wrap;
+}
+.row-right { display: flex; align-items: center; gap: 20px; flex-shrink: 0; }
+.tok {
+  font-family: var(--mono); font-size: 14px; line-height: 20px; font-weight: 600;
+  font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; min-width: 108px;
+}
+.tok.est { color: var(--warn); }
+.tok-note { display: block; font-family: var(--sans); font-size: 12px; line-height: 16px; font-weight: 400; color: var(--dim); }
+.tok-note.review { color: var(--info); }
 .grade {
-  font-family: var(--mono); font-size: 13px; font-weight: 900; padding: 4px 10px; border-radius: 8px;
+  font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700;
+  padding: 4px 8px; border-radius: 4px; min-width: 36px; text-align: center;
 }
-.grade-a { background: rgba(16,185,129,0.16); color: #34D399; border: 1px solid rgba(16,185,129,0.4); }
-.grade-b { background: rgba(56,189,248,0.16); color: #38BDF8; border: 1px solid rgba(56,189,248,0.4); }
-.grade-c { background: rgba(245,158,11,0.16); color: #FBBF24; border: 1px solid rgba(245,158,11,0.4); }
-.grade-d { background: rgba(249,115,22,0.16); color: #FB923C; border: 1px solid rgba(249,115,22,0.4); }
-.grade-f { background: rgba(239,68,68,0.16); color: #F87171; border: 1px solid rgba(239,68,68,0.4); }
-.card-title { font-size: 16px; font-weight: 750; color: var(--text); }
-.card-provider { font-size: 12px; color: var(--dim); font-family: var(--mono); }
-.card-desc { font-size: 13px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.metrics {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
-  background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 9px 10px;
+.g-a { background: var(--ok-soft); color: var(--ok); }
+.g-b { background: var(--info-soft); color: var(--info); }
+.g-c { background: var(--warn-soft); color: var(--warn); }
+.g-d { background: var(--d-soft); color: var(--d-tone); }
+.g-f { background: var(--bad-soft); color: var(--bad); }
+.g-rev { background: var(--info-soft); color: var(--info); }
+
+.btn-add {
+  background: transparent; border: 1px solid var(--border); color: var(--muted);
+  font-size: 12px; line-height: 16px; font-weight: 600;
+  padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
-.m-label { font-size: 10px; color: var(--dim); text-transform: uppercase; font-weight: 700; }
-.m-val { font-family: var(--mono); font-size: 13px; font-weight: 800; margin-top: 2px; }
-.card-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: auto; padding-top: 4px; }
-.btn-sm {
-  font-size: 12px; font-weight: 700; padding: 6px 11px; border-radius: 8px; cursor: pointer;
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+.btn-add:hover { border-color: var(--border-strong); color: var(--text); }
+.btn-add.added { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.empty-row { padding: 48px 0; text-align: center; color: var(--muted); }
+.empty-row .btn-add { margin-top: 12px; }
+
+/* Bottom Waitlist */
+.waitlist { margin: 64px 0; padding: 32px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+.waitlist h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+.waitlist-lead { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 8px; max-width: 560px; }
+.wl-grid { display: grid; grid-template-columns: 1.4fr 1fr auto; gap: 12px; margin-top: 20px; align-items: end; }
+.field label { display: block; font-size: 12px; line-height: 16px; color: var(--muted); margin-bottom: 4px; }
+.field input, .field select {
+  width: 100%; height: 40px; background: var(--bg); border: 1px solid var(--border-strong);
+  border-radius: 8px; padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--text);
 }
-.btn-sm:hover { border-color: var(--emerald); color: var(--emerald); }
-.btn-sm.added { background: rgba(16,185,129,0.18); border-color: var(--emerald); color: var(--emerald); }
-.stack-dock {
+.btn-primary {
+  height: 40px; background: var(--accent); color: var(--accent-ink);
+  border: none; border-radius: 8px; padding: 8px 16px;
+  font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.btn-primary:hover { opacity: 0.92; }
+.btn-primary:disabled { opacity: 0.6; cursor: wait; }
+.consent { display: flex; align-items: flex-start; gap: 8px; margin-top: 16px; font-size: 14px; line-height: 20px; color: var(--muted); cursor: pointer; }
+.consent input { margin-top: 4px; accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; }
+.notice { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 8px; }
+.notice a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.notice-links { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 12px; }
+.wl-msg { margin-top: 12px; font-size: 14px; line-height: 20px; color: var(--ok); }
+.wl-msg.err { color: var(--bad); }
+.hp-field { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+
+/* Slide-over Quick Preview Drawer */
+.drawer-backdrop { position: fixed; inset: 0; background: var(--overlay); z-index: 50; display: none; justify-content: flex-end; }
+.drawer-backdrop.open { display: flex; }
+.drawer {
+  width: min(480px, 100%); height: 100%; background: var(--bg);
+  border-left: 1px solid var(--border); padding: 24px;
+  overflow-y: auto; display: flex; flex-direction: column; gap: 24px;
+}
+.drawer-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+.drawer h2 { font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: -0.02em; }
+.d-meta { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); margin-bottom: 4px; }
+.d-desc { color: var(--muted); font-size: 14px; line-height: 20px; }
+.btn-close {
+  background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+  border-radius: 8px; padding: 8px 12px; font-size: 12px; line-height: 16px; font-weight: 600; cursor: pointer;
+}
+.d-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.d-lbl { font-size: 12px; line-height: 16px; color: var(--dim); }
+.d-val { font-family: var(--mono); font-size: 16px; line-height: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.d-bars { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 20px; }
+.d-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; font-size: 14px; line-height: 20px; color: var(--muted); }
+.d-box-info { background: var(--info-soft); border: 1px solid var(--border-strong); border-radius: 8px; padding: 16px; font-size: 14px; line-height: 20px; color: var(--info); }
+.d-lic { font-size: 14px; line-height: 20px; color: var(--muted); }
+.d-badge-lbl { margin-bottom: 8px; }
+.d-badge-btn { margin-top: 8px; }
+.d-dispute { font-size: 14px; line-height: 20px; }
+.code-box { font-family: var(--mono); font-size: 12px; line-height: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; word-break: break-all; color: var(--text); }
+progress { width: 100%; height: 8px; appearance: none; border: none; border-radius: 4px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
+progress::-webkit-progress-bar { background: var(--surface-2); border-radius: 4px; }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+.drawer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+
+/* Stack Dock */
+.dock {
   position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 40;
-  width: min(940px, calc(100% - 24px)); background: #0C1422; border: 1px solid var(--emerald);
-  border-radius: 16px; padding: 14px 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); display: none;
+  width: min(680px, calc(100% - 32px));
+  background: var(--bg); border: 1px solid var(--border-strong);
+  border-radius: 12px; padding: 12px 16px;
+  display: none; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
 }
-.stack-dock.open { display: block; }
-.code-box {
-  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-  padding: 12px 14px; font-family: var(--mono); font-size: 12.5px; color: #CBD5E1;
-  overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+.dock.open { display: flex; }
+.dock-sum { font-family: var(--mono); font-size: 14px; line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dock-sub { font-size: 12px; line-height: 16px; color: var(--dim); }
+
+/* Detail Page */
+.detail-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;
+  padding: 24px 0 32px; border-bottom: 1px solid var(--border);
 }
-.detail-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 18px; margin: 24px 0 60px; }
-@media (max-width: 820px) { .detail-grid { grid-template-columns: 1fr; } }
-.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px; }
-.bar-track { height: 8px; border-radius: 999px; background: var(--bg); overflow: hidden; margin-top: 6px; }
-.bar-fill { height: 100%; border-radius: 999px; background: var(--emerald); }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
-th { font-size: 11px; text-transform: uppercase; color: var(--dim); }
-footer { border-top: 1px solid var(--border); padding: 28px 0 90px; color: var(--dim); font-size: 13px; }
+.meta-row { display: flex; flex-wrap: wrap; gap: 12px; font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); }
+.tag-est { color: var(--warn); }
+.tag-rev { color: var(--info); }
+.detail-head h1 { font-size: clamp(28px, 3.6vw, 36px); line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; margin-top: 8px; }
+.desc { font-size: 16px; line-height: 24px; color: var(--muted); max-width: 640px; margin-top: 8px; }
+.grade-block { text-align: right; flex-shrink: 0; }
+.grade-pill { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 700; padding: 8px 16px; border-radius: 8px; display: inline-block; }
+.badge-preview { margin-top: 12px; }
+.layout { display: grid; grid-template-columns: 1.85fr 1fr; gap: 48px; padding: 32px 0 64px; }
+.layout section + section { margin-top: 40px; }
+.layout h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin-bottom: 16px; }
+.verdict { font-size: 16px; line-height: 24px; color: var(--text); margin-bottom: 20px; max-width: 68ch; }
+.metrics-row {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+  padding: 20px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.m-label { font-size: 12px; line-height: 16px; color: var(--dim); }
+.m-val { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.m-sub { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; }
+.caption { font-size: 12px; line-height: 16px; color: var(--dim); margin-bottom: 12px; }
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0 24px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
+th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); white-space: nowrap; }
+td { color: var(--muted); }
+td.mono { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.warn-text { color: var(--warn); font-size: 12px; line-height: 16px; }
+.note-box {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 16px; font-size: 14px; line-height: 20px; color: var(--muted);
+  margin: 0 0 16px; max-width: 72ch;
+}
+.note-review {
+  background: var(--info-soft); border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 16px; font-size: 14px; line-height: 20px; color: var(--info);
+  margin-bottom: 16px; max-width: 72ch;
+}
+.note-review a { text-decoration: underline; text-underline-offset: 2px; }
+.findings { list-style: none; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+.finding { padding: 16px; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 80px 1fr; gap: 16px; align-items: baseline; }
+.finding:last-child { border-bottom: none; }
+.sev { font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 600; }
+.sev-info { color: var(--ok); }
+.sev-medium { color: var(--warn); }
+.sev-high { color: var(--d-tone); }
+.sev-critical { color: var(--bad); }
+.sev-review { color: var(--info); }
+.finding-code { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); font-weight: 600; }
+.finding-msg { color: var(--muted); font-size: 14px; line-height: 20px; margin-top: 4px; }
+.finding.muted { opacity: 0.78; }
+.dispute-link { display: inline-block; margin-top: 16px; font-size: 14px; line-height: 20px; color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
+.dispute-link:hover { color: var(--text); }
+
+aside section { padding-bottom: 24px; border-bottom: 1px solid var(--border); }
+aside section + section { margin-top: 24px; }
+aside section:last-child { border-bottom: none; }
+.bar-row { margin-bottom: 16px; }
+.bar-row:last-child { margin-bottom: 0; }
+.bar-label { display: flex; justify-content: space-between; font-size: 14px; line-height: 20px; color: var(--muted); margin-bottom: 8px; }
+.bar-label strong { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); font-weight: 600; }
+.aside-link { display: inline-block; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--dim); text-decoration: underline; text-underline-offset: 2px; }
+.aside-waitlist { font-size: 14px; line-height: 20px; color: var(--dim); }
+.aside-waitlist a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.kv { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 20px; margin-top: 20px; }
+.kv-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.kv-k { color: var(--dim); flex-shrink: 0; }
+.kv-v { color: var(--muted); text-align: right; }
+.kv-v a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.code-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+.code-panel .code-box { background: transparent; border: none; padding: 0; }
+.code-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--dim); }
+.btn-copy {
+  background: var(--bg); border: 1px solid var(--border-strong); color: var(--text);
+  font-size: 12px; line-height: 16px; font-weight: 600;
+  padding: 8px 12px; border-radius: 4px; cursor: pointer;
+}
+.btn-copy:hover { border-color: var(--accent); color: var(--accent); }
+
+/* Prose Legal / Methodology Pages */
+.sub-label { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); margin-bottom: 12px; }
+.prose-wrap h1 { font-size: clamp(28px, 3.6vw, 36px); line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; color: var(--text); }
+.prose-wrap .lead { font-size: 16px; line-height: 24px; color: var(--muted); margin-top: 12px; }
+.prose-wrap h2 { font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.015em; margin: 40px 0 12px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--text); }
+.prose-wrap p { font-size: 16px; line-height: 24px; color: var(--muted); margin-bottom: 12px; }
+.prose-wrap p strong { color: var(--text); font-weight: 600; }
+.prose-wrap a { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.prose-wrap code { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); background: var(--surface); border: 1px solid var(--border); padding: 0 4px; border-radius: 4px; }
+.prose-wrap .note-box { margin: 24px 0; }
+.sla-row {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+  padding: 20px 0; margin: 24px 0 32px;
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.sla-num { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 600; color: var(--text); }
+.sla-lbl { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; }
+.action-list { list-style: none; margin-top: 16px; }
+.action-item { padding: 20px 0; border-bottom: 1px solid var(--border); }
+.action-item h3 { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+.action-item p { font-size: 14px; line-height: 20px; margin-bottom: 12px; }
+.btn-outline {
+  display: inline-flex; align-items: center; background: var(--surface); border: 1px solid var(--border-strong);
+  color: var(--text); font-size: 14px; line-height: 20px; font-weight: 500;
+  padding: 8px 16px; border-radius: 8px; text-decoration: none;
+}
+.prose-wrap .btn-outline { color: var(--text); text-decoration: none; }
+.btn-outline:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+.repo-list { list-style: none; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; }
+.repo-list li { font-family: var(--mono); font-size: 12px; line-height: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; color: var(--text); }
+
+/* Status & Waitlist Cards */
+.status-main { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px 64px; }
+.status-card {
+  width: 100%; max-width: 520px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 16px; padding: 32px;
+}
+.code-tag { font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--dim); margin-bottom: 12px; }
+.code-tag.ok { color: var(--ok); }
+.code-tag.warn { color: var(--warn); }
+.status-card h1 { font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: -0.02em; }
+.status-card p { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 12px; }
+.status-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+.btn-secondary { background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); font-size: 14px; line-height: 20px; font-weight: 500; padding: 8px 16px; border-radius: 8px; }
+.btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+
+.toast {
+  position: fixed; bottom: 16px; right: 16px; z-index: 70;
+  background: var(--text); color: var(--bg);
+  font-size: 12px; line-height: 16px; font-weight: 600;
+  padding: 12px 16px; border-radius: 8px;
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+}
+.toast.show { opacity: 1; transform: translateY(0); }
+body.has-dock .toast { bottom: 88px; }
+
+footer { border-top: 1px solid var(--border); padding: 32px 0 48px; font-size: 12px; line-height: 16px; color: var(--dim); }
+body.has-dock footer { padding-bottom: 104px; }
+.footer-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+.footer-links a:hover { color: var(--text); }
+.footer-legal { margin-top: 16px; max-width: 72ch; }
+
+@media (max-width: 820px) {
+  .layout { grid-template-columns: 1fr; gap: 32px; }
+  .grade-block { text-align: left; }
+}
+@media (max-width: 720px) {
+  .wrap, .wrap-wide, .prose-wrap { padding-left: 16px; padding-right: 16px; }
+  .nav { height: auto; flex-wrap: wrap; padding: 12px 0; }
+  .nav-right { gap: 12px; width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .hero { padding: 40px 0 24px; }
+  .row { flex-direction: column; align-items: flex-start; gap: 12px; }
+  .row-right { width: 100%; justify-content: space-between; }
+  .tok { text-align: left; min-width: 0; }
+  .wl-grid { grid-template-columns: 1fr; }
+  .waitlist { padding: 24px 16px; }
+  .metrics-row { grid-template-columns: 1fr 1fr; }
+  .finding { grid-template-columns: 1fr; gap: 8px; }
+  .sla-row { grid-template-columns: 1fr; gap: 16px; }
+  .status-card { padding: 24px 16px; }
+  .theme-btn, .nav-mcp, .btn-add, .tab, .btn-primary, .btn-close, .btn-copy, .btn-outline, .btn-secondary {
+    min-height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; scroll-behavior: auto !important; }
+}
 `;
 
-export function renderHomeHtml(manifest: CatalogManifest | null, initialItems: ExtensionRecord[]): string {
-  const stats = manifest?.stats;
-  const total = stats?.total || initialItems.length;
-  const mcpCount = stats?.byKind.mcp || 0;
-  const skillCount = stats?.byKind.skill || 0;
-  const avgStartup = stats?.avgStartupTokens || 0;
+function renderHeader(navLinksHtml: string): string {
+  return `<header>
+    <div class="wrap-wide nav">
+      <a href="/" class="logo" aria-label="ainfo.dev home"><span class="logo-mark" aria-hidden="true">ai</span><span>ainfo.dev</span></a>
+      <nav class="nav-right" aria-label="Primary">
+        ${navLinksHtml}
+        <button type="button" class="theme-btn" id="themeToggle" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>`;
+}
+
+function renderFooter(ctx: SiteContext): string {
+  const legalSuffix = NON_AFFILIATION_NOTICE.includes('Grades are point-in-time')
+    ? ''
+    : ' Grades are point-in-time automated static heuristics, not security audits or endorsements.';
+  return `<footer>
+    <div class="wrap-wide">
+      <div class="footer-top">
+        <span><strong>ainfo.dev</strong> ${escHtml(snapshotLabel(ctx))}</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="/methodology">Methodology</a>
+          <a href="/dispute">Dispute / Opt-Out</a>
+          <a href="/privacy">Privacy Policy</a>
+          <a href="/terms">Terms &amp; Disclaimers</a>
+          <a href="/api/v1/stats">REST API</a>
+          <a href="/llms.txt">llms.txt</a>
+          <a href="/sitemap.xml">Sitemap</a>
+        </nav>
+      </div>
+      <p class="footer-legal">${escHtml(NON_AFFILIATION_NOTICE)}${escHtml(legalSuffix)}</p>
+    </div>
+  </footer>`;
+}
+
+function renderDocument(params: {
+  title: string;
+  description: string;
+  canonical?: string;
+  noindex?: boolean;
+  navLinksHtml: string;
+  mainHtml: string;
+  extraAfterMainHtml?: string;
+  ctx: SiteContext;
+}): string {
+  const canonicalTag = params.canonical
+    ? `\n  <link rel="canonical" href="${escHtml(params.canonical)}" />`
+    : '';
+  const robotsTag = params.noindex
+    ? `\n  <meta name="robots" content="noindex, nofollow" />`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ainfo.dev — AI Agent Extension Token-Tax &amp; Security Registry (MCPs, Skills &amp; Agents)</title>
-  <meta name="description" content="Audit exact startup token tax, security risk, and tool collisions across ${total}+ MCP servers, Agent Skills (SKILL.md), Plugins, and Subagents. Exposed via REST API and a <350-token Remote MCP." />
-  <link rel="canonical" href="https://ainfo.dev/" />
+  <title>${escHtml(params.title)}</title>
+  <meta name="description" content="${escHtml(params.description)}" />${canonicalTag}${robotsTag}
+  <script src="/theme-init.js"></script>
   <style>${SHARED_CSS}</style>
 </head>
 <body>
-  <header>
-    <div class="wrap nav">
-      <a href="/" class="logo">
-        <span class="logo-mark">ai</span>
-        <span>ainfo.dev</span>
-      </a>
-      <div class="nav-links">
-        <a href="/api/v1/stats" target="_blank">REST API</a>
-        <a href="/llms.txt" target="_blank">llms.txt</a>
-        <button class="pill-mcp" onclick="copyMcpUrl()">MCP: https://ainfo.dev/mcp</button>
-      </div>
-    </div>
-  </header>
-
-  <main class="wrap">
-    <section class="hero">
-      <div class="eyebrow">GCS Snapshot · ${esc(manifest?.version.slice(0, 10) || 'Live')} · o200k_base Tokenizer</div>
-      <h1>Bundlephobia + Snyk for MCPs, Skills &amp; Agents</h1>
-      <p>
-        Stop burning 15,000 tokens before your first prompt. Inspect exact startup context tax, security posture,
-        and tool-name collisions across <strong>${total}</strong> audited MCP servers, Agent Skills, Plugins, and Subagents —
-        or query them directly from your coding agent via our Grade A+ remote MCP.
-      </p>
-
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-label">Audited Extensions</div>
-          <div class="stat-val">${total.toLocaleString('en-US')}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">MCP Servers</div>
-          <div class="stat-val" style="color:var(--blue)">${mcpCount.toLocaleString('en-US')}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">Agent Skills (SKILL.md)</div>
-          <div class="stat-val" style="color:#A78BFA">${skillCount.toLocaleString('en-US')}</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">Avg Startup Context Tax</div>
-          <div class="stat-val" style="color:var(--emerald)">${avgStartup.toLocaleString('en-US')} tok</div>
-        </div>
-      </div>
-
-      <div class="code-box" style="margin-top:8px">Connect ainfo.dev Remote MCP (Grade A+ · ~280 tokens total):
-{"mcpServers": {"ainfo": {"url": "https://ainfo.dev/mcp"}}}</div>
-    </section>
-
-    <section class="toolbar">
-      <input id="q" class="search-input" type="search" placeholder="Search MCPs, Skills, providers, tools (e.g. cloudflare, stripe, expo, postgres)..." />
-      <div class="chips" id="kindChips">
-        <button class="chip active" data-kind="">All</button>
-        <button class="chip" data-kind="mcp">MCP (${mcpCount})</button>
-        <button class="chip" data-kind="skill">Skills (${skillCount})</button>
-        <button class="chip" data-kind="plugin">Plugins (${stats?.byKind.plugin || 0})</button>
-        <button class="chip" data-kind="agent">Agents (${stats?.byKind.agent || 0})</button>
-      </div>
-      <select id="sort" class="sort-select">
-        <option value="score">Sort: Highest Score</option>
-        <option value="bloated">Sort: Most Bloated (Token Tax)</option>
-        <option value="lean">Sort: Leanest First</option>
-        <option value="security">Sort: Security Score</option>
-      </select>
-    </section>
-
-    <div id="resultMeta" style="font-size:13px;color:var(--dim);margin-bottom:12px">Showing top ${initialItems.length} of ${total} audited extensions</div>
-
-    <section id="grid" class="grid">
-      ${initialItems.map(renderCardHtml).join('')}
-    </section>
-  </main>
-
-  <div id="stackDock" class="stack-dock">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-      <div>
-        <div style="font-size:11px;font-family:var(--mono);color:var(--emerald);text-transform:uppercase;font-weight:800">My Agent Stack Context Tax</div>
-        <div id="stackSummary" style="font-size:15px;font-weight:750;margin-top:2px">Calculating...</div>
-        <div id="stackAdvice" style="font-size:12px;color:var(--muted);margin-top:3px"></div>
-      </div>
-      <button class="btn-sm" onclick="clearStack()">Clear Stack</button>
-    </div>
-  </div>
-
-  <footer>
-    <div class="wrap" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px">
-      <div><strong>ainfo.dev</strong> · Automated GCS Snapshot + Cloud Run SQLite FTS5 Engine</div>
-      <div><a href="/api/v1/search?limit=10">API</a> · <a href="/llms.txt">llms.txt</a> · <a href="/sitemap.xml">Sitemap</a></div>
-    </div>
-  </footer>
-
-  <script>
-    const stack = new Set();
-    let activeKind = '';
-    let debounceTimer = null;
-
-    function copyMcpUrl() {
-      navigator.clipboard?.writeText('https://ainfo.dev/mcp');
-      alert('Copied https://ainfo.dev/mcp to clipboard!');
-    }
-
-    function escHtml(s) {
-      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    }
-
-    function gradeCls(g) {
-      if (g === 'A+' || g === 'A') return 'grade-a';
-      if (g === 'B') return 'grade-b';
-      if (g === 'C') return 'grade-c';
-      if (g === 'D') return 'grade-d';
-      return 'grade-f';
-    }
-
-    function renderCard(item) {
-      const inStack = stack.has(item.slug);
-      return '<article class="card">' +
-        '<div class="card-top">' +
-          '<div><span class="kind-tag kind-' + item.kind + '">' + item.kind + '</span> ' +
-          '<span class="card-provider">' + escHtml(item.provider) + '</span></div>' +
-          '<span class="grade ' + gradeCls(item.grade) + '">' + escHtml(item.grade) + ' · ' + item.overallScore + '</span>' +
-        '</div>' +
-        '<a href="/item/' + encodeURIComponent(item.slug) + '" class="card-title">' + escHtml(item.name) + '</a>' +
-        '<p class="card-desc">' + escHtml(item.description) + '</p>' +
-        '<div class="metrics">' +
-          '<div><div class="m-label">Startup Tax</div><div class="m-val">' + item.startupTokens.toLocaleString() + ' tok</div></div>' +
-          '<div><div class="m-label">On-Load</div><div class="m-val">' + item.activationTokens.toLocaleString() + ' tok</div></div>' +
-          '<div><div class="m-label">Security</div><div class="m-val">' + item.securityScore + '/100</div></div>' +
-        '</div>' +
-        '<div class="card-foot">' +
-          '<span class="card-provider">' + escHtml(item.measurementMethod) + '</span>' +
-          '<div style="display:flex;gap:6px">' +
-            '<button class="btn-sm ' + (inStack ? 'added' : '') + '" onclick="toggleStack(\\'' + escHtml(item.slug) + '\\', this)">' + (inStack ? '✓ In Stack' : '+ Stack') + '</button>' +
-            '<a class="btn-sm" href="/item/' + encodeURIComponent(item.slug) + '">Audit →</a>' +
-          '</div>' +
-        '</div>' +
-      '</article>';
-    }
-
-    async function loadResults() {
-      const q = document.getElementById('q').value.trim();
-      const sort = document.getElementById('sort').value;
-      const params = new URLSearchParams({ limit: '48', sort });
-      if (q) params.set('q', q);
-      if (activeKind) params.set('kind', activeKind);
-      const res = await fetch('/api/v1/search?' + params.toString());
-      const data = await res.json();
-      document.getElementById('resultMeta').textContent = 'Showing ' + data.items.length + ' of ' + data.total + ' audited extensions';
-      document.getElementById('grid').innerHTML = data.items.map(renderCard).join('') || '<p style="color:var(--muted)">No matching extensions found.</p>';
-    }
-
-    async function toggleStack(slug, btn) {
-      if (stack.has(slug)) stack.delete(slug);
-      else stack.add(slug);
-      if (btn) {
-        btn.classList.toggle('added', stack.has(slug));
-        btn.textContent = stack.has(slug) ? '✓ In Stack' : '+ Stack';
-      }
-      await refreshStackDock();
-    }
-
-    async function clearStack() {
-      stack.clear();
-      await refreshStackDock();
-      await loadResults();
-    }
-
-    async function refreshStackDock() {
-      const dock = document.getElementById('stackDock');
-      if (stack.size === 0) { dock.classList.remove('open'); return; }
-      dock.classList.add('open');
-      const res = await fetch('/api/v1/check-stack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slugs: Array.from(stack) })
-      });
-      const r = await res.json();
-      document.getElementById('stackSummary').textContent =
-        stack.size + ' selected · ' + r.totalStartupTokens.toLocaleString() + ' startup tokens/turn · ~$' +
-        r.estCostPer1kTurnsSonnetUsd + '/1k Sonnet turns · Grade ' + r.stackGrade;
-      document.getElementById('stackAdvice').textContent = (r.recommendations || [])[0] || '';
-    }
-
-    document.getElementById('q').addEventListener('input', () => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(loadResults, 180);
-    });
-    document.getElementById('sort').addEventListener('change', loadResults);
-    document.querySelectorAll('#kindChips .chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('#kindChips .chip').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        activeKind = btn.getAttribute('data-kind') || '';
-        loadResults();
-      });
-    });
-  </script>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  ${renderHeader(params.navLinksHtml)}
+  ${params.mainHtml}
+  ${params.extraAfterMainHtml || ''}
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  ${renderFooter(params.ctx)}
+  <script src="/app.js" defer></script>
 </body>
 </html>`;
 }
 
-function renderCardHtml(item: ExtensionRecord): string {
-  return `<article class="card">
-    <div class="card-top">
-      <div><span class="kind-tag kind-${esc(item.kind)}">${esc(item.kind)}</span> <span class="card-provider">${esc(item.provider)}</span></div>
-      <span class="grade ${gradeBadgeClass(item.grade)}">${esc(item.grade)} · ${item.overallScore}</span>
-    </div>
-    <a href="/item/${encodeURIComponent(item.slug)}" class="card-title">${esc(item.name)}</a>
-    <p class="card-desc">${esc(item.description)}</p>
-    <div class="metrics">
-      <div><div class="m-label">Startup Tax</div><div class="m-val">${item.startupTokens.toLocaleString('en-US')} tok</div></div>
-      <div><div class="m-label">On-Load</div><div class="m-val">${item.activationTokens.toLocaleString('en-US')} tok</div></div>
-      <div><div class="m-label">Security</div><div class="m-val">${item.securityScore}/100</div></div>
-    </div>
-    <div class="card-foot">
-      <span class="card-provider">${esc(item.measurementMethod)}</span>
-      <div style="display:flex;gap:6px">
-        <button class="btn-sm" onclick="toggleStack('${esc(item.slug)}', this)">+ Stack</button>
-        <a class="btn-sm" href="/item/${encodeURIComponent(item.slug)}">Audit →</a>
+function renderRowHtml(item: ExtensionRecord): string {
+  const est = isEstimated(item);
+  const review = isUnderReview(item);
+  const tokLabel = `${est ? '~' : ''}${item.startupTokens.toLocaleString('en-US')} tok`;
+  const noteHtml = review
+    ? '<span class="tok-note review">Under review</span>'
+    : est
+      ? '<span class="tok-note">Estimated</span>'
+      : item.measurementMethod === 'self-measured'
+        ? '<span class="tok-note">Self-measured</span>'
+        : '<span class="tok-note">Measured</span>';
+
+  return `<li class="row">
+    <div class="row-main">
+      <a href="/item/${encodeURIComponent(item.slug)}" class="row-title-link" data-open="${escHtml(item.slug)}">${escHtml(item.name)}</a>
+      <p class="row-desc">${escHtml(item.description)}</p>
+      <div class="row-meta">
+        <span>${escHtml(item.kind)}</span>
+        <span>${escHtml(item.provider)}</span>
+        <span>Security ${item.securityScore}/100</span>
       </div>
     </div>
-  </article>`;
+    <div class="row-right">
+      <div class="tok${est ? ' est' : ''}">${tokLabel}${noteHtml}</div>
+      <span class="grade ${gradeBadgeClass(item.grade, review)}">${escHtml(item.grade)}</span>
+      <button type="button" class="btn-add" data-slug="${escHtml(item.slug)}" aria-pressed="false">Add</button>
+    </div>
+  </li>`;
 }
 
-export function renderDetailHtml(item: ExtensionRecord): string {
+export function renderHomeHtml(
+  manifest: CatalogManifest | null,
+  items: ExtensionRecord[],
+  ctx: SiteContext,
+): string {
+  const total = manifest?.stats?.total ?? ctx.totalItems ?? items.length;
+  const mcpTok = ctx.mcpStartupTokens;
+
+  const waitlistInner = ctx.waitlistEnabled
+    ? `<p class="waitlist-lead">Optional email updates for automated PR token-budget checks. The public registry, REST API, badges, and Remote MCP stay free.</p>
+      <form id="waitlistForm" novalidate>
+        <div class="hp-field" aria-hidden="true">
+          <label for="wl-website">Website</label>
+          <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+        </div>
+        <div class="wl-grid">
+          <div class="field">
+            <label for="wl-email">Email address</label>
+            <input id="wl-email" name="email" type="email" maxlength="254" autocomplete="email" placeholder="you@company.com" required />
+          </div>
+          <div class="field">
+            <label for="wl-use">Use case (optional)</label>
+            <select id="wl-use" name="useCase">
+              <option value="">Select use case</option>
+              <option value="ci-pr-checks">PR token-budget checks</option>
+              <option value="team-policy">Team policy gates</option>
+              <option value="badge-alerts">Badge drift alerts</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <button type="submit" class="btn-primary">Join waitlist</button>
+        </div>
+        <label class="consent" for="wl-consent">
+          <input id="wl-consent" name="consent" type="checkbox" required />
+          <span>I agree to receive occasional email updates about the ainfo.dev Pro / CI GitHub Action launch. You can unsubscribe anytime.</span>
+        </label>
+        <p class="notice">We collect your email solely to notify you about the Pro / CI GitHub Action waitlist. We do not sell or share your email for cross-context behavioral advertising. See our <a href="/privacy">Privacy Policy</a> for retention and deletion rights.</p>
+        <div id="wlMsg" class="wl-msg" role="status" aria-live="polite"></div>
+      </form>`
+    : `<p class="waitlist-lead">Coming soon. Waitlist signup opens once the transactional email processor and operator postal address are configured. Zero email addresses are collected yet.</p>
+      <div class="notice notice-links">
+        <a href="/methodology">Read methodology</a>
+        <a href="/privacy">Privacy Policy</a>
+      </div>`;
+
+  const mainHtml = `<main id="main-content" class="wrap" tabindex="-1">
+    <section class="hero">
+      <h1>Token-tax and static security registry for MCPs, skills, and agents</h1>
+      <p class="lead">Check always-on context cost, static heuristic signals, and tool collisions across ${total.toLocaleString('en-US')} indexed extensions before you install them.</p>
+
+      <div class="search-shell">
+        <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <label class="sr-only" for="q">Search MCP servers, skills, plugins, and agents</label>
+        <input id="q" class="search-input" type="search" maxlength="200" placeholder="Search MCP servers, skills, providers, or tools" />
+      </div>
+
+      <div class="hero-sub">
+        <button type="button" class="link-btn" data-copy="https://ainfo.dev/mcp" data-toast="MCP endpoint copied">Copy MCP endpoint</button>
+        <span>${mcpTok.toLocaleString('en-US')} startup tokens (o200k_base)</span>
+        <a class="link-plain" href="#waitlist">Pro CI waitlist</a>
+      </div>
+    </section>
+
+    <div class="filter-row">
+      <div class="tabs" role="group" aria-label="Filter by type" id="tabs">
+        <button type="button" class="tab active" data-kind="" aria-pressed="true">All</button>
+        <button type="button" class="tab" data-kind="mcp" aria-pressed="false">MCP</button>
+        <button type="button" class="tab" data-kind="skill" aria-pressed="false">Skills</button>
+        <button type="button" class="tab" data-kind="plugin" aria-pressed="false">Plugins</button>
+        <button type="button" class="tab" data-kind="agent" aria-pressed="false">Agents</button>
+      </div>
+      <label class="sr-only" for="sort">Sort extensions</label>
+      <select id="sort" class="sort-select">
+        <option value="score">Highest score</option>
+        <option value="bloated">Largest startup tax</option>
+        <option value="lean">Leanest first</option>
+        <option value="security">Security heuristic</option>
+      </select>
+    </div>
+
+    <div class="list-meta" role="status" aria-live="polite" id="resultMeta">
+      <span>Showing ${items.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} indexed extensions</span>
+      <span>Select any row for quick preview</span>
+    </div>
+    <ul class="row-list" id="list" aria-label="Indexed extensions">
+      ${items.length > 0 ? items.map(renderRowHtml).join('') : '<li class="empty-row"><p>No extensions indexed in this snapshot.</p></li>'}
+    </ul>
+
+    <section id="waitlist" class="waitlist" aria-labelledby="wl-h">
+      <h2 id="wl-h">Pro and CI GitHub Action waitlist</h2>
+      ${waitlistInner}
+    </section>
+  </main>`;
+
+  const extraAfterMainHtml = `
+  <div class="drawer-backdrop" id="backdrop" role="dialog" aria-modal="true" aria-labelledby="dTitle">
+    <div class="drawer" id="drawer"></div>
+  </div>
+
+  <div class="dock" id="dock" role="region" aria-label="Selected stack">
+    <div>
+      <div class="dock-sum" id="dockSum" aria-live="polite"></div>
+      <div class="dock-sub" id="dockSub"></div>
+    </div>
+    <button type="button" class="btn-close" id="clearStack">Clear stack</button>
+  </div>`;
+
+  return renderDocument({
+    title: 'ainfo.dev: Token-tax and static security registry for MCPs, skills, and agents',
+    description: `Check always-on context cost, static heuristic signals, and tool collisions across ${total} indexed MCP servers, skills, plugins, and subagents via web, REST API, or ${mcpTok}-token Remote MCP.`,
+    canonical: 'https://ainfo.dev/',
+    navLinksHtml: `<a href="/methodology">Methodology</a>
+        <a href="#waitlist">Waitlist</a>
+        <button type="button" class="nav-mcp" data-copy="https://ainfo.dev/mcp" data-toast="MCP endpoint copied" aria-label="Copy MCP endpoint (${mcpTok} startup tokens)">MCP ${mcpTok} tok</button>`,
+    mainHtml,
+    extraAfterMainHtml,
+    ctx,
+  });
+}
+
+function severityLabel(sev: SecurityFinding['severity'], isMuted: boolean): { text: string; cls: string } {
+  if (isMuted) return { text: 'Review', cls: 'sev-review' };
+  if (sev === 'critical') return { text: 'Critical', cls: 'sev-critical' };
+  if (sev === 'high') return { text: 'High', cls: 'sev-high' };
+  if (sev === 'medium') return { text: 'Medium', cls: 'sev-medium' };
+  return { text: 'Info', cls: 'sev-info' };
+}
+
+export function renderDetailHtml(item: ExtensionRecord, ctx: SiteContext): string {
+  const est = isEstimated(item);
+  const review = isUnderReview(item);
+  const reviewCodes = new Set(
+    (item.reviewStatus?.findingCodes || []).map((c) => c.toUpperCase()),
+  );
   const costs = estimateCostPer1kTurns(item.startupTokens);
   const badgeMd = `[![ainfo.dev](https://ainfo.dev/badge/${item.slug}.svg)](https://ainfo.dev/item/${item.slug})`;
+  const disputeHref = `/dispute?slug=${encodeURIComponent(item.slug)}&version=${encodeURIComponent(item.version)}&source=${encodeURIComponent(item.sourceUrl)}`;
+  const startupDisplay = `${est ? '~' : ''}${item.startupTokens.toLocaleString('en-US')} tok${est ? ' (est.)' : ''}`;
+  const costDisplay = `${est ? '~' : ''}$${costs.sonnetUsd.toFixed(2)} / ${est ? '~' : ''}$${costs.opusUsd.toFixed(2)}`;
 
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${esc(item.name)} Token Tax &amp; Security Audit (${item.startupTokens} tok · Grade ${item.grade}) | ainfo.dev</title>
-  <meta name="description" content="${esc(item.name)} (${item.kind}) uses ${item.startupTokens} startup tokens, Security ${item.securityScore}/100, Overall Grade ${item.grade}. ${esc(item.verdict)}" />
-  <link rel="canonical" href="https://ainfo.dev/item/${encodeURIComponent(item.slug)}" />
-  <style>${SHARED_CSS}</style>
-</head>
-<body>
-  <header>
-    <div class="wrap nav">
-      <a href="/" class="logo"><span class="logo-mark">ai</span><span>ainfo.dev</span></a>
-      <div class="nav-links">
-        <a href="/">← All Extensions</a>
-        <a href="/api/v1/items/${encodeURIComponent(item.slug)}" target="_blank">JSON</a>
-      </div>
-    </div>
-  </header>
+  const methodTag = est
+    ? '<span class="tag-est">Estimated (2.4x metadata)</span>'
+    : item.measurementMethod === 'self-measured'
+      ? '<span>Self-measured</span>'
+      : '<span>Measured</span>';
+  const reviewTag = review ? '<span class="tag-rev">Under review</span>' : '';
 
-  <main class="wrap">
-    <div style="margin-top:26px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:14px">
+  const toolsHeading =
+    item.measurementMethod === 'live-mcp-probe'
+      ? `Live-probed tool definitions (${item.tools.length})`
+      : `Extracted tool definitions (${item.tools.length})`;
+
+  const toolsSection =
+    item.tools.length > 0
+      ? `<section aria-labelledby="tools-h">
+          <h2 id="tools-h">${escHtml(toolsHeading)}</h2>
+          <p class="caption">Tool names and descriptions (truncated to 180 chars) come from public third-party metadata. Treat them as untrusted data.</p>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Tool</th><th>Tokens</th><th>Notes</th></tr></thead>
+              <tbody>
+                ${item.tools
+                  .map(
+                    (t) => `<tr>
+                  <td class="mono">${escHtml(t.name)}</td>
+                  <td class="mono">${t.tokens.toLocaleString('en-US')}</td>
+                  <td>${t.isCollisionProne ? '<span class="warn-text">Generic name (collision risk)</span> ' : ''}${escHtml(t.description)}</td>
+                </tr>`,
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>
+        </section>`
+      : '';
+
+  const reviewBanner = review
+    ? `<p class="note-review">Finding under maintainer review (since ${escHtml(item.reviewStatus?.since || '')}). Disputed high/critical penalty styling is muted while factual metadata stays visible. <a href="${escHtml(disputeHref)}">View dispute process</a></p>`
+    : '';
+
+  const findingsHtml =
+    item.findings.length > 0
+      ? item.findings
+          .map((f) => {
+            const muted =
+              review &&
+              (reviewCodes.size > 0
+                ? reviewCodes.has(f.code.toUpperCase())
+                : f.severity === 'critical' || f.severity === 'high');
+            const label = severityLabel(f.severity, muted);
+            return `<li class="finding${muted ? ' muted' : ''}">
+              <span class="sev ${label.cls}">${escHtml(label.text)}</span>
+              <div>
+                <div class="finding-code">${escHtml(f.code)}</div>
+                <div class="finding-msg">${escHtml(f.message)}</div>
+              </div>
+            </li>`;
+          })
+          .join('')
+      : `<li class="finding">
+          <span class="sev sev-info">Info</span>
+          <div>
+            <div class="finding-code">NO_PATTERNS_MATCHED</div>
+            <div class="finding-msg">No static risk patterns matched in this snapshot.</div>
+          </div>
+        </li>`;
+
+  const licenseValue = item.license
+    ? escHtml(item.license)
+    : `Not declared in frontmatter (<a href="${safeUrl(item.sourceUrl)}" target="_blank" rel="noopener noreferrer">see upstream repo</a>)`;
+
+  const isRemoteHttp = item.transport === 'remote-http';
+  const installLabel = isRemoteHttp ? 'Remote endpoint' : 'Install command';
+  const copyActionLabel = isRemoteHttp ? 'Copy endpoint URL' : 'Copy install command';
+  const copyToastLabel = isRemoteHttp ? 'Endpoint URL copied' : 'Install command copied';
+  const snapshotDate = (item.auditedAt || ctx.generatedAt || '').slice(0, 10) || 'current';
+
+  const mainHtml = `<main id="main-content" class="wrap-wide" tabindex="-1">
+    <div class="detail-head">
       <div>
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
-          <span class="kind-tag kind-${esc(item.kind)}">${esc(item.kind)}</span>
-          <span class="card-provider">${esc(item.provider)} · ${esc(item.transport)} · ${esc(item.measurementMethod)}</span>
+        <div class="meta-row">
+          <span>${escHtml(item.kind)}</span>
+          <span>${escHtml(item.provider)}</span>
+          <span>${escHtml(item.transport)}</span>
+          ${methodTag}
+          ${reviewTag}
         </div>
-        <h1>${esc(item.name)}</h1>
-        <p style="color:var(--muted);margin-top:8px;max-width:740px">${esc(item.description)}</p>
+        <h1>${escHtml(item.name)}</h1>
+        <p class="desc">${escHtml(item.description)}</p>
       </div>
-      <div style="text-align:right">
-        <div class="grade ${gradeBadgeClass(item.grade)}" style="font-size:22px;padding:8px 16px;display:inline-block">Grade ${esc(item.grade)} · ${item.overallScore}/100</div>
-        <div style="margin-top:8px"><img src="/badge/${encodeURIComponent(item.slug)}.svg" alt="ainfo.dev badge" /></div>
+      <div class="grade-block">
+        <div class="grade-pill ${gradeBadgeClass(item.grade, review)}">${escHtml(item.grade)} ${item.overallScore}</div>
+        <div class="badge-preview">
+          <img src="/badge/${encodeURIComponent(item.slug)}.svg" alt="${escHtml(item.name)} token tax and grade badge" />
+        </div>
       </div>
     </div>
 
-    <div class="detail-grid">
-      <div style="display:flex;flex-direction:column;gap:16px">
-        <section class="panel">
-          <h2 style="font-size:16px;margin-bottom:10px">Verdict &amp; Token Footprint</h2>
-          <p style="color:var(--emerald);font-weight:600;margin-bottom:14px">${esc(item.verdict)}</p>
-          <div class="stats-grid" style="margin:0">
-            <div class="stat-card">
-              <div class="stat-label">Startup Context Tax</div>
-              <div class="stat-val">${item.startupTokens.toLocaleString('en-US')}</div>
+    <div class="layout">
+      <div>
+        <section aria-labelledby="footprint-h">
+          <h2 id="footprint-h">Summary and token footprint</h2>
+          <p class="verdict">${escHtml(item.verdict)}</p>
+          <div class="metrics-row">
+            <div>
+              <div class="m-label">Startup context tax</div>
+              <div class="m-val">${escHtml(startupDisplay)}</div>
+              <div class="m-sub">${est ? '2.4x registry-metadata heuristic' : `o200k_base ${escHtml(item.measurementMethod)}`}</div>
             </div>
-            <div class="stat-card">
-              <div class="stat-label">On-Load Tokens</div>
-              <div class="stat-val">${item.activationTokens.toLocaleString('en-US')}</div>
+            <div>
+              <div class="m-label">On-load tokens</div>
+              <div class="m-val">${item.activationTokens.toLocaleString('en-US')} tok</div>
+              <div class="m-sub">${item.kind === 'mcp' ? 'Always-on schemas' : 'On-demand body'}</div>
             </div>
-            <div class="stat-card">
-              <div class="stat-label">Est. Cost / 1k Turns</div>
-              <div class="stat-val" style="font-size:18px">$${costs.sonnetUsd} / $${costs.opusUsd}</div>
-              <div style="font-size:11px;color:var(--dim)">Sonnet / Opus input</div>
+            <div>
+              <div class="m-label">Illustrative cost / 1k turns</div>
+              <div class="m-val">${escHtml(costDisplay)}</div>
+              <div class="m-sub">${est ? 'Based on estimated tokens' : 'Sonnet / Opus input'}</div>
             </div>
           </div>
         </section>
 
-        ${
-          item.tools.length > 0
-            ? `<section class="panel">
-          <h2 style="font-size:16px;margin-bottom:10px">Live-Probed Tools (${item.tools.length})</h2>
-          <table>
-            <thead><tr><th>Tool Name</th><th>Tokens</th><th>Notes</th></tr></thead>
-            <tbody>
-              ${item.tools
-                .map(
-                  (t) => `<tr>
-                <td style="font-family:var(--mono);font-weight:700">${esc(t.name)}</td>
-                <td style="font-family:var(--mono)">${t.tokens}</td>
-                <td style="color:var(--muted)">${t.isCollisionProne ? '<span style="color:var(--amber);font-weight:700">⚠ Generic name collision risk</span> · ' : ''}${esc(t.description)}</td>
-              </tr>`,
-                )
-                .join('')}
-            </tbody>
-          </table>
-        </section>`
-            : ''
-        }
+        ${toolsSection}
 
-        <section class="panel">
-          <h2 style="font-size:16px;margin-bottom:10px">Security &amp; Supply-Chain Findings</h2>
-          ${
-            item.findings.length > 0
-              ? `<ul style="list-style:none;display:flex;flex-direction:column;gap:8px">${item.findings
-                  .map(
-                    (f) => `<li style="padding:10px 12px;border-radius:10px;background:var(--bg);border:1px solid var(--border);font-size:13px">
-                  <strong style="font-family:var(--mono);text-transform:uppercase;color:${
-                    f.severity === 'critical' || f.severity === 'high'
-                      ? 'var(--red)'
-                      : f.severity === 'medium'
-                        ? 'var(--amber)'
-                        : 'var(--emerald)'
-                  }">[${esc(f.severity)}] ${esc(f.code)}</strong><br/>
-                  <span style="color:var(--muted)">${esc(f.message)}</span>
-                </li>`,
-                  )
-                  .join('')}</ul>`
-              : '<p style="color:var(--emerald);font-size:13px">No risk patterns detected in static scan.</p>'
-          }
+        <section aria-labelledby="findings-h">
+          <h2 id="findings-h">Security and supply-chain findings</h2>
+          <p class="note-box">${escHtml(HEURISTIC_DISCLAIMER)} (Last audited <span class="mono">${escHtml(item.auditedAt)}</span>.)</p>
+          ${reviewBanner}
+          <ul class="findings">${findingsHtml}</ul>
+          <a class="dispute-link" href="${escHtml(disputeHref)}">Flag inaccuracy or request removal</a>
         </section>
       </div>
 
-      <aside style="display:flex;flex-direction:column;gap:16px">
-        <section class="panel">
-          <h2 style="font-size:15px;margin-bottom:12px">Score Breakdown</h2>
-          ${[
-            { label: 'Context Efficiency (40%)', val: item.efficiencyScore },
-            { label: 'Security & Trust (35%)', val: item.securityScore },
-            { label: 'Agent Ergonomics (25%)', val: item.ergonomicsScore },
-          ]
-            .map(
-              (s) => `<div style="margin-bottom:12px">
-            <div style="display:flex;justify-content:space-between;font-size:13px"><span>${s.label}</span><strong style="font-family:var(--mono)">${s.val}/100</strong></div>
-            <div class="bar-track"><div class="bar-fill" style="width:${s.val}%"></div></div>
-          </div>`,
-            )
-            .join('')}
+      <aside>
+        <section aria-labelledby="score-h">
+          <h2 id="score-h">Score breakdown</h2>
+          <div class="bar-row">
+            <div class="bar-label"><span>Context efficiency (40%)</span><strong>${item.efficiencyScore}/100</strong></div>
+            <progress value="${item.efficiencyScore}" max="100" aria-label="Context efficiency score"></progress>
+          </div>
+          <div class="bar-row">
+            <div class="bar-label"><span>Security heuristic (35%)</span><strong>${item.securityScore}/100</strong></div>
+            <progress value="${item.securityScore}" max="100" aria-label="Security heuristic score"></progress>
+          </div>
+          <div class="bar-row">
+            <div class="bar-label"><span>Agent ergonomics (25%)</span><strong>${item.ergonomicsScore}/100</strong></div>
+            <progress value="${item.ergonomicsScore}" max="100" aria-label="Agent ergonomics score"></progress>
+          </div>
+          <a class="aside-link" href="/methodology">Read scoring formula</a>
         </section>
 
-        <section class="panel">
-          <h2 style="font-size:15px;margin-bottom:10px">Install / Endpoint</h2>
-          <div class="code-box">${esc(item.installCommand)}</div>
-          <div style="margin-top:12px;font-size:12px"><a href="${esc(item.sourceUrl)}" target="_blank" style="color:var(--blue)">View Source / Registry →</a></div>
+        <section aria-labelledby="src-h">
+          <h2 id="src-h">Source and install</h2>
+          <div class="code-panel">
+            <div class="code-box" id="installBox">${escHtml(item.installCommand)}</div>
+            <div class="code-actions">
+              <span>${escHtml(installLabel)}</span>
+              <button type="button" class="btn-copy" data-copy-target="installBox" data-toast="${escHtml(copyToastLabel)}">${escHtml(copyActionLabel)}</button>
+            </div>
+          </div>
+          <div class="kv">
+            <div class="kv-row"><span class="kv-k">License</span><span class="kv-v">${licenseValue}</span></div>
+            <div class="kv-row"><span class="kv-k">Snapshot</span><span class="kv-v mono">${escHtml(snapshotDate)}</span></div>
+            <div class="kv-row"><span class="kv-k">Source</span><span class="kv-v"><a href="${safeUrl(item.sourceUrl)}" target="_blank" rel="noopener noreferrer">View repository</a></span></div>
+          </div>
         </section>
 
-        <section class="panel">
-          <h2 style="font-size:15px;margin-bottom:10px">Embed README Badge</h2>
-          <div class="code-box">${esc(badgeMd)}</div>
+        <section aria-labelledby="badge-h">
+          <h2 id="badge-h">README badge</h2>
+          <div class="code-panel">
+            <div class="code-box" id="badgeMd">${escHtml(badgeMd)}</div>
+            <div class="code-actions">
+              <span>30 min cache</span>
+              <button type="button" class="btn-copy" data-copy-target="badgeMd" data-toast="Badge markdown copied">Copy badge markdown</button>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <p class="aside-waitlist">
+            Want PR token-budget checks for your team?<br />
+            <a href="/#waitlist">Join Pro waitlist</a>
+          </p>
         </section>
       </aside>
     </div>
-  </main>
-</body>
-</html>`;
+  </main>`;
+
+  return renderDocument({
+    title: `${item.name} token tax and heuristic summary (${startupDisplay}, Grade ${item.grade}) | ainfo.dev`,
+    description: `${item.name} (${item.kind}) uses ${startupDisplay}, Security heuristic ${item.securityScore}/100, Grade ${item.grade}. ${item.verdict}`,
+    canonical: `https://ainfo.dev/item/${encodeURIComponent(item.slug)}`,
+    navLinksHtml: `<a href="/">Back to registry</a>
+        <a href="/methodology">Methodology</a>
+        <a href="/api/v1/items/${encodeURIComponent(item.slug)}">JSON</a>`,
+    mainHtml,
+    ctx,
+  });
+}
+
+export function renderMethodologyHtml(ctx: SiteContext): string {
+  const repos = toStringArray(OFFICIAL_SKILL_REPOS);
+  const dnsPrefixes = toStringArray(RECOGNIZED_REVERSE_DNS_PREFIXES);
+  const rules = Array.isArray(SECURITY_RULES_DOC)
+    ? (SECURITY_RULES_DOC as ReadonlyArray<Record<string, unknown>>)
+    : [];
+
+  const ruleRowsHtml = rules
+    .map((rule) => {
+      const code = String(rule.code ?? '');
+      const severity = String(rule.severity ?? 'info');
+      const penalty = Number(rule.penalty ?? 0);
+      const note = String(rule.description ?? rule.summary ?? rule.message ?? '');
+      const penDisplay = penalty > 0 ? `+${penalty}` : `${penalty}`;
+      return `<tr>
+        <td class="mono">${escHtml(code)}</td>
+        <td>${escHtml(severity)}</td>
+        <td class="mono">${escHtml(penDisplay)}</td>
+        ${note ? `<td>${escHtml(note)}</td>` : ''}
+      </tr>`;
+    })
+    .join('');
+
+  const hasRuleNotes = rules.some((r) => Boolean(r.description ?? r.summary ?? r.message));
+
+  const mainHtml = `<main id="main-content" class="prose-wrap" tabindex="-1">
+    <div class="sub-label">Deterministic rules, o200k_base tokenizer, no LLM or ML inference</div>
+    <h1>Scoring and static heuristic methodology</h1>
+    <p class="lead">How ainfo.dev measures startup context tax, labels measured versus estimated values, and runs deterministic static pattern checks.</p>
+
+    <div class="note-box">
+      ainfo.dev uses deterministic tokenization and static regular-expression rules on public metadata and text. <strong>No LLM or machine-learning inference is used.</strong> Scores are point-in-time automated heuristics rather than a penetration test, code audit, or safety guarantee.
+    </div>
+
+    <h2>Composite formula and grade cutoffs</h2>
+    <p>Overall score combines <strong>Context efficiency (40%)</strong>, <strong>Security heuristic (35%)</strong>, and <strong>Agent ergonomics (25%)</strong>. Any uncontested critical-tier static pattern match caps the overall score at <code>45</code> (Grade <code>F</code>).</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Grade</th><th>Score range</th><th>Illustrative notes</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">A+</td><td>93 to 100</td><td>Sonnet-class rate: $3 / 1M input tokens</td></tr>
+          <tr><td class="mono">A</td><td>85 to 92</td><td>Opus-class rate: $15 / 1M input tokens</td></tr>
+          <tr><td class="mono">B</td><td>75 to 84</td><td>Tokenizer: <code>o200k_base</code> (js-tiktoken)</td></tr>
+          <tr><td class="mono">C</td><td>65 to 74</td><td>Non-OpenAI tokenizers vary modestly</td></tr>
+          <tr><td class="mono">D</td><td>50 to 64</td><td>High token footprint or transport penalties</td></tr>
+          <tr><td class="mono">F</td><td>Below 50</td><td>Uncontested critical rule or severe tax</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Measured versus estimated</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Label</th><th>Method</th><th>How it is computed</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Measured</strong></td><td class="mono">live-mcp-probe</td><td>Read-only JSON-RPC <code>initialize</code> and <code>tools/list</code> (SSRF-guarded, no auth).</td></tr>
+          <tr><td><strong>Measured</strong></td><td class="mono">static-skill-md</td><td>Public frontmatter and markdown body fetched via GitHub API.</td></tr>
+          <tr><td><strong>Self-measured</strong></td><td class="mono">self-measured</td><td>Shared <code>MCP_TOOLS</code> JSON tokenized directly (<code>${ctx.mcpStartupTokens.toLocaleString('en-US')} tok</code>, no score floor).</td></tr>
+          <tr><td><strong>Estimated</strong></td><td class="mono">registry-metadata</td><td>Unreachable or auth-gated MCP: <code>max(450, round(metaTokens * 2.4))</code>. Shown as <code>~N tok (est.)</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Static pattern rules (base 88)</h2>
+    <p>Benign documentation, security guides, or CLI installer commands can trigger pattern matches. Leading UTF-8 BOM (<code>\\uFEFF</code>) is logged as <code>UTF8_BOM_PRESENT</code> (<code>info</code>, <code>0</code> penalty). Missing license metadata in frontmatter incurs <code>0</code> penalty.</p>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Rule code</th><th>Severity</th><th>Penalty</th>${hasRuleNotes ? '<th>Notes</th>' : ''}</tr></thead>
+        <tbody>${ruleRowsHtml}</tbody>
+      </table>
+    </div>
+
+    <h2>Curated official repos, recognized namespaces, and self-audit</h2>
+    <p>The <code>CURATED_OFFICIAL_REPO</code> signal (<code>+10</code>) applies exclusively to Skills, Plugins, and Subagents sourced from the 9 curated GitHub repositories listed below:</p>
+    <ul class="repo-list" aria-label="Curated official repositories">
+      ${repos.map((repo) => `<li>${escHtml(repo)}</li>`).join('')}
+    </ul>
+    <p>Separately, the <code>RECOGNIZED_NAMESPACE</code> signal (<code>+10</code>) applies exclusively to MCP servers whose registry ID matches an exact reverse-DNS prefix (${dnsPrefixes.map((p) => `<code>${escHtml(p)}</code>`).join(', ')}). Neither signal independently certifies vendor identity or safety.</p>
+    <p><code>mcp-ainfo-dev</code> (<code>${ctx.mcpStartupTokens.toLocaleString('en-US')} tok</code>) is scored using the exact same formula with no hardcoded floor. <a href="/item/mcp-ainfo-dev">Open self-audit detail page</a></p>
+    <p id="disputes"><a href="/dispute">Dispute a finding, request a re-scan, or opt out</a></p>
+  </main>`;
+
+  return renderDocument({
+    title: 'Scoring and static heuristic methodology | ainfo.dev',
+    description: 'Deterministic scoring weights, o200k_base tokenization, measured vs estimated rules, static security patterns, and curated official repository criteria.',
+    canonical: 'https://ainfo.dev/methodology',
+    navLinksHtml: `<a href="/">Back to registry</a>
+        <a href="/dispute">Dispute</a>
+        <a href="/#waitlist">Waitlist</a>`,
+    mainHtml,
+    ctx,
+  });
+}
+
+export function renderDisputeHtml(
+  ctx: SiteContext,
+  prefill?: { slug?: string; version?: string; source?: string },
+): string {
+  const baseRepo = (ctx.githubRepoUrl || GITHUB_REPO_URL).replace(/\/+$/, '');
+  const buildDisputeUrl = (requestType: string) => {
+    const params = new URLSearchParams({
+      template: 'dispute-or-rescan.yml',
+      request_type: requestType,
+    });
+    if (prefill?.slug) {
+      params.set('slug', prefill.slug);
+      params.set('title', `[Dispute / Re-Scan]: ${prefill.slug}`);
+    }
+    if (prefill?.version) params.set('snapshot_version', prefill.version);
+    if (prefill?.source) params.set('upstream_url', prefill.source);
+    return safeUrl(`${baseRepo}/issues/new?${params.toString()}`);
+  };
+  const optOutParams = new URLSearchParams({
+    template: 'opt-out-request.yml',
+    request_category: 'Maintainer Opt-Out / Delisting',
+  });
+  const optOutTarget = prefill?.slug || prefill?.source || '';
+  if (optOutTarget) {
+    optOutParams.set('target_identifier', optOutTarget);
+    optOutParams.set('title', `[Opt-Out / Removal]: ${optOutTarget}`);
+  }
+
+  const rescanHref = buildDisputeUrl('Request re-scan');
+  const contestHref = buildDisputeUrl('Contest a finding / false positive');
+  const optOutHref = safeUrl(`${baseRepo}/issues/new?${optOutParams.toString()}`);
+
+  const prefillBox = prefill?.slug
+    ? `<div class="note-box">
+        Pre-filled context for <code>${escHtml(prefill.slug)}</code>${prefill.version ? ` (version <code>${escHtml(prefill.version)}</code>)` : ''}${prefill.source ? ` from <code>${escHtml(prefill.source)}</code>` : ''}.
+      </div>`
+    : '';
+
+  const contactBlock = ctx.contactEmail
+    ? `<p>For confidential security reports or DMCA 512 notices that should not appear in a public GitHub issue, email <a href="mailto:${escHtml(ctx.contactEmail)}">${escHtml(ctx.contactEmail)}</a>. Include the extension slug, snapshot version, upstream URL, and brief factual context.</p>`
+    : `<p>Private operator email (<code>CONTACT_EMAIL</code>) is configured at launch. Include the extension slug, snapshot version, upstream URL, and brief factual context when contacting the maintainer.</p>`;
+
+  const mainHtml = `<main id="main-content" class="prose-wrap" tabindex="-1">
+    <div class="sub-label">Maintainer support and published target SLAs</div>
+    <h1>Dispute, re-scan, and opt-out</h1>
+    <p class="lead">Extension authors and maintainers can request a fresh crawl, contest a static heuristic finding, or opt out of indexing.</p>
+
+    <div class="sla-row">
+      <div><div class="sla-num">2 business days</div><div class="sla-lbl">Initial acknowledgment</div></div>
+      <div><div class="sla-num">5 business days</div><div class="sla-lbl">Re-scan, review, or opt-out</div></div>
+      <div><div class="sla-num">24 to 48 hours</div><div class="sla-lbl">Emergency suppression on verified notice</div></div>
+    </div>
+
+    ${prefillBox}
+
+    <ul class="action-list">
+      <li class="action-item">
+        <h3>Request a re-scan</h3>
+        <p>Updated your tool schemas, fixed an endpoint, or removed a flagged example? Request a fresh crawl for the next snapshot.</p>
+        <a class="btn-outline" href="${rescanHref}" target="_blank" rel="noopener noreferrer">Open re-scan issue on GitHub</a>
+      </li>
+      <li class="action-item">
+        <h3>Contest a finding or false positive</h3>
+        <p>If a static pattern matched benign documentation or installer instructions, we mark the item <code>under-review</code> and mute disputed high/critical penalty styling while reviewing.</p>
+        <a class="btn-outline" href="${contestHref}" target="_blank" rel="noopener noreferrer">Contest finding on GitHub</a>
+      </li>
+      <li class="action-item">
+        <h3>Opt out, delisting, or DMCA</h3>
+        <p>Opted-out entries are excluded from search, badges, <code>/mcp</code>, and <code>sitemap.xml</code>. Direct URLs return <code>410 Gone</code> ("Removed at maintainer request") with zero requester PII.</p>
+        <a class="btn-outline" href="${optOutHref}" target="_blank" rel="noopener noreferrer">Request opt-out on GitHub</a>
+      </li>
+    </ul>
+
+    <h2>Private email channel</h2>
+    ${contactBlock}
+  </main>`;
+
+  return renderDocument({
+    title: 'Dispute, re-scan, and opt-out | ainfo.dev',
+    description: 'Request an extension re-scan, contest a static heuristic finding, or request indexing opt-out or DMCA removal with published response SLAs.',
+    canonical: 'https://ainfo.dev/dispute',
+    navLinksHtml: `<a href="/">Back to registry</a>
+        <a href="/methodology">Methodology</a>
+        <a href="/#waitlist">Waitlist</a>`,
+    mainHtml,
+    ctx,
+  });
+}
+
+export function renderPrivacyHtml(ctx: SiteContext): string {
+  const contactPart = ctx.contactEmail
+    ? `<a href="mailto:${escHtml(ctx.contactEmail)}">${escHtml(ctx.contactEmail)}</a>`
+    : 'the operator email configured at launch (<code>CONTACT_EMAIL</code>)';
+  const postalPart = ctx.postalAddress
+    ? `<p>Operator mailing address: <code>${escHtml(ctx.postalAddress)}</code>.</p>`
+    : '';
+
+  const mainHtml = `<main id="main-content" class="prose-wrap" tabindex="-1">
+    <div class="sub-label">GDPR Art. 13 and CCPA/CPRA Notice, zero tracking cookies</div>
+    <h1>Privacy Policy</h1>
+    <p class="lead">Zero analytics cookies, zero ad trackers, and zero personal data sold or shared for cross-context behavioral advertising.</p>
+
+    <h2>Rate limiting (volatile memory only)</h2>
+    <p>To protect the free API from abuse (GDPR Art. 6(1)(f)), client IPs are hashed with a <strong>daily-rotating HMAC-SHA256 secret stored only in volatile RAM</strong> and evicted within <code>24 hours</code>. Raw IPs and hashed keys are never written to disk or application logs.</p>
+
+    <h2>Optional waitlist (Double Opt-In)</h2>
+    <p>If you choose to join the Pro / CI GitHub Action waitlist (GDPR Art. 6(1)(a)), we store only your email address, optional use case, consent timestamp/snapshot, and SHA-256-hashed verification tokens in a separate private store, never inside the public catalog snapshot.</p>
+    <p>We do <strong>not</strong> sell or share your personal information for cross-context behavioral advertising.</p>
+
+    <h2>Retention schedule</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Data category</th><th>Retention TTL</th><th>Location</th></tr></thead>
+        <tbody>
+          <tr><td>Rate-limit HMAC keys</td><td class="mono">24 hours or less</td><td>Volatile memory only</td></tr>
+          <tr><td>Unconfirmed waitlist (<code>pending_doi</code>)</td><td class="mono">7 days</td><td>Private waitlist store</td></tr>
+          <tr><td>Confirmed waitlist</td><td class="mono">Launch + 90 days</td><td>Private waitlist store</td></tr>
+          <tr><td>Unsubscribe suppression hash</td><td class="mono">30 days</td><td>Private waitlist store</td></tr>
+          <tr><td>Public catalog snapshots (<code>releases/*</code>)</td><td class="mono">30 days</td><td>Public GCS (zero PII)</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Your rights and erasure</h2>
+    <p>You may request access, correction, deletion, or withdraw consent anytime via ${contactPart} (target <strong>5 business days</strong>, max 30 days) or the one-click unsubscribe link in every waitlist email.</p>
+    ${postalPart}
+  </main>`;
+
+  return renderDocument({
+    title: 'Privacy Policy | ainfo.dev',
+    description: 'GDPR Art. 13 and CCPA/CPRA privacy notice for ainfo.dev: zero tracking cookies, volatile HMAC rate limiting, and Double Opt-In waitlist retention.',
+    canonical: 'https://ainfo.dev/privacy',
+    navLinksHtml: `<a href="/">Back to registry</a>
+        <a href="/methodology">Methodology</a>
+        <a href="/#waitlist">Waitlist</a>`,
+    mainHtml,
+    ctx,
+  });
+}
+
+export function renderTermsHtml(ctx: SiteContext): string {
+  const searchLimit = `${RATE_LIMITS.searchPerMin} req/min`;
+  const stackLimit = `${RATE_LIMITS.checkStackPerMin} req/min`;
+  const mcpLimit = `${RATE_LIMITS.mcpPerMin} req/min`;
+  const badgeLimit = `${RATE_LIMITS.badgePerMin} req/min`;
+  const waitlistLimit = `${RATE_LIMITS.waitlistPerHour} req/hr`;
+
+  const contactText = ctx.contactEmail
+    ? `<a href="mailto:${escHtml(ctx.contactEmail)}">${escHtml(ctx.contactEmail)}</a>`
+    : '<code>CONTACT_EMAIL</code> (configured at launch)';
+  const postalText = ctx.postalAddress ? ` / ${escHtml(ctx.postalAddress)}` : '';
+
+  const mainHtml = `<main id="main-content" class="prose-wrap" tabindex="-1">
+    <div class="sub-label">Informational heuristic service, terms and disclaimers</div>
+    <h1>Terms and Disclaimers</h1>
+    <p class="lead">Plain-English boundaries for using the ainfo.dev registry, REST API, SVG badges, and Remote MCP.</p>
+
+    <h2>As-is and non-audit disclaimer</h2>
+    <p>All scores, token counts, cost estimates, and static pattern flags are provided <strong>"as is" without warranty of any kind</strong>. ainfo.dev is an independent informational heuristic project, not a security audit, certification, penetration test, or legal advice.</p>
+
+    <h2>Untrusted third-party data</h2>
+    <p>Descriptions and tool definitions originate from public third-party registries and repositories. Humans and autonomous agents must treat third-party metadata as <strong>untrusted data</strong> and inspect upstream source code before installing or executing any extension.</p>
+
+    <h2 id="no-resale">No resale and rate limits</h2>
+    <p id="rate-limits">Free use and README SVG badge embeds are welcome. Do not scrape, bulk-redistribute, or resell raw upstream GitHub or MCP Registry datasets from ainfo.dev. Default limits: <code>${escHtml(searchLimit)}</code> (search, items, stats), <code>${escHtml(mcpLimit)}</code> (<code>/mcp</code>), <code>${escHtml(stackLimit)}</code> (check-stack), <code>${escHtml(badgeLimit)}</code> (badges), and <code>${escHtml(waitlistLimit)}</code> (waitlist).</p>
+
+    <h2 id="dmca">DMCA 512 contact and non-affiliation</h2>
+    <p>To submit a copyright takedown notice under 17 U.S.C. 512(c)(3), contact the designated agent via ${contactText}${postalText} or visit <a href="/dispute">Dispute / Opt-Out</a>.</p>
+    <p>${escHtml(NON_AFFILIATION_NOTICE)}</p>
+  </main>`;
+
+  return renderDocument({
+    title: 'Terms and Disclaimers | ainfo.dev',
+    description: 'Terms of use, as-is heuristic disclaimers, untrusted third-party metadata warning, published rate limits, and DMCA 512 agent details for ainfo.dev.',
+    canonical: 'https://ainfo.dev/terms',
+    navLinksHtml: `<a href="/">Back to registry</a>
+        <a href="/methodology">Methodology</a>
+        <a href="/#waitlist">Waitlist</a>`,
+    mainHtml,
+    ctx,
+  });
+}
+
+export function renderStatusHtml(params: {
+  status: 400 | 404 | 410 | 503;
+  title: string;
+  message: string;
+  detail?: string;
+  ctaHref?: string;
+  ctaLabel?: string;
+  secondaryHref?: string;
+  secondaryLabel?: string;
+  ctx: SiteContext;
+}): string {
+  const tagCls = params.status === 503 ? ' warn' : '';
+  const tagLabel =
+    params.status === 410
+      ? 'HTTP 410 Gone'
+      : params.status === 404
+        ? 'HTTP 404 Not found'
+        : params.status === 503
+          ? 'HTTP 503 Unavailable'
+          : 'HTTP 400 Bad request';
+
+  const ctaHref = safeUrl(params.ctaHref || '/');
+  const ctaLabel = params.ctaLabel || 'Browse registry';
+  const secondaryHtml =
+    params.secondaryHref && params.secondaryLabel
+      ? `<a class="btn-secondary" href="${safeUrl(params.secondaryHref)}">${escHtml(params.secondaryLabel)}</a>`
+      : '';
+  const detailHtml = params.detail ? `<p>${escHtml(params.detail)}</p>` : '';
+
+  const mainHtml = `<main id="main-content" class="status-main" tabindex="-1">
+    <article class="status-card">
+      <div class="code-tag${tagCls}">${escHtml(tagLabel)}</div>
+      <h1>${escHtml(params.title)}</h1>
+      <p>${escHtml(params.message)}</p>
+      ${detailHtml}
+      <div class="status-actions">
+        <a class="btn-primary" href="${ctaHref}">${escHtml(ctaLabel)}</a>
+        ${secondaryHtml}
+      </div>
+    </article>
+  </main>`;
+
+  return renderDocument({
+    title: `${params.title} | ainfo.dev`,
+    description: params.message,
+    noindex: true,
+    navLinksHtml: '<a href="/methodology">Methodology</a>',
+    mainHtml,
+    ctx: params.ctx,
+  });
+}
+
+export function renderWaitlistStatusHtml(params: {
+  kind:
+    | 'confirmed'
+    | 'confirm-invalid'
+    | 'confirm-expired'
+    | 'unsubscribed'
+    | 'unsubscribe-invalid';
+  ctx: SiteContext;
+}): string {
+  const map: Record<
+    typeof params.kind,
+    { tag: string; cls: string; title: string; message: string; a1: [string, string]; a2: [string, string] }
+  > = {
+    confirmed: {
+      tag: 'HTTP 200 Confirmed',
+      cls: ' ok',
+      title: 'Email confirmed',
+      message:
+        'You are on the ainfo.dev Pro / CI GitHub Action waitlist. We only email about launch updates, and every email includes a one-click unsubscribe link.',
+      a1: ['Browse registry', '/'],
+      a2: ['Privacy Policy', '/privacy'],
+    },
+    'confirm-invalid': {
+      tag: 'HTTP 400 Invalid link',
+      cls: ' warn',
+      title: 'Confirmation link not recognized',
+      message:
+        'This confirmation link is invalid or malformed. Submit your email again on the waitlist form for a new link.',
+      a1: ['Return to waitlist', '/#waitlist'],
+      a2: ['Browse registry', '/'],
+    },
+    'confirm-expired': {
+      tag: 'HTTP 410 Link expired',
+      cls: ' warn',
+      title: 'Confirmation link invalid or expired',
+      message:
+        'Confirmation links expire after 7 days or may already have been used. Submit your email again for a new link.',
+      a1: ['Return to waitlist', '/#waitlist'],
+      a2: ['Browse registry', '/'],
+    },
+    unsubscribed: {
+      tag: 'HTTP 200 Unsubscribed',
+      cls: ' ok',
+      title: 'You have been unsubscribed',
+      message:
+        'Your email has been removed from the waitlist. We keep a minimal suppression hash for 30 days to prevent accidental re-emailing, then delete it. To request immediate erasure, visit our Privacy Policy.',
+      a1: ['Browse registry', '/'],
+      a2: ['Privacy Policy', '/privacy'],
+    },
+    'unsubscribe-invalid': {
+      tag: 'HTTP 400 Invalid link',
+      cls: ' warn',
+      title: 'Unsubscribe link not recognized',
+      message:
+        'This link is invalid or expired. If you still need removal, use the email contact listed in our Privacy Policy.',
+      a1: ['Privacy Policy', '/privacy'],
+      a2: ['Browse registry', '/'],
+    },
+  };
+
+  const view = map[params.kind];
+  const mainHtml = `<main id="main-content" class="status-main" tabindex="-1">
+    <article class="status-card">
+      <div class="code-tag${view.cls}">${escHtml(view.tag)}</div>
+      <h1>${escHtml(view.title)}</h1>
+      <p>${escHtml(view.message)}</p>
+      <div class="status-actions">
+        <a class="btn-primary" href="${safeUrl(view.a1[1])}">${escHtml(view.a1[0])}</a>
+        <a class="btn-secondary" href="${safeUrl(view.a2[1])}">${escHtml(view.a2[0])}</a>
+      </div>
+    </article>
+  </main>`;
+
+  return renderDocument({
+    title: `${view.title} | ainfo.dev`,
+    description: view.message,
+    noindex: true,
+    navLinksHtml: '<a href="/methodology">Methodology</a>',
+    mainHtml,
+    ctx: params.ctx,
+  });
 }

@@ -1,6 +1,7 @@
+import { OFFICIAL_SKILL_REPOS, RECOGNIZED_REVERSE_DNS_PREFIXES } from './constants.js';
 import type { ExtensionKind, SecurityFinding, TransportType } from './types.js';
 
-interface SecurityAuditInput {
+export interface SecurityAuditInput {
   kind: ExtensionKind;
   transport: TransportType;
   textCorpus: string;
@@ -9,90 +10,118 @@ interface SecurityAuditInput {
   hasScripts?: boolean;
   license?: string;
   provider: string;
+  registryId?: string;
 }
 
-const TRUSTED_ORGS = new Set([
-  'modelcontextprotocol',
-  'anthropics',
-  'cloudflare',
-  'google',
-  'googleapis',
-  'googlecloudplatform',
-  'vercel-labs',
-  'vercel',
-  'expo',
-  'stripe',
-  'github',
-  'supabase',
-  'linear',
-  'notion',
-  'figma',
-  'firebase',
-  'openai',
-  'microsoft',
-  'aws',
-  'awslabs',
-  'prisma',
-  'sentry',
-]);
+const RECOGNIZED_PREFIX_SET = new Set<string>(
+  RECOGNIZED_REVERSE_DNS_PREFIXES.map((p) => p.toLowerCase()),
+);
+
+const NEUTRAL_MESSAGES = {
+  CURATED_OFFICIAL_REPO:
+    "Sourced from a repository included in ainfo.dev's curated official-vendor list; identity is not independently certified.",
+  RECOGNIZED_NAMESPACE:
+    "Published under a namespace listed in ainfo.dev's recognized registry allowlist; identity is not independently certified.",
+  REMOTE_HTTPS_TRANSPORT:
+    'Uses hosted HTTPS transport; server executes remotely rather than as a local host process.',
+  INSECURE_HTTP_ENDPOINT: 'Remote MCP endpoint URL does not use HTTPS.',
+  LOCAL_STDIO_EXECUTION:
+    'Configured for local STDIO execution (`npx`/`uvx`/`docker`) with host process and environment-variable access.',
+  BUNDLED_SCRIPTS:
+    'Includes helper scripts under `scripts/`; inspect upstream scripts before running.',
+  UTF8_BOM_PRESENT:
+    'Starts with a UTF-8 byte order mark (RFC 3629); no security penalty applied.',
+  PROMPT_INJECTION_OVERRIDE:
+    'Static regex matched phrasing similar to instruction-override prompts ("ignore previous instructions"); may occur in defensive documentation or test fixtures.',
+  HIDDEN_UNICODE_CHARS:
+    'Static regex matched invisible zero-width or bidirectional Unicode characters (U+200B-U+200D, U+202A-U+202E), a potential text-hiding pattern.',
+  PIPE_TO_SHELL:
+    'Static regex matched a remote download piped to a shell (`curl | sh`); may reflect installer documentation as well as risky scripts.',
+  SENSITIVE_CREDENTIAL_PATH:
+    'Static regex matched references to host credential paths (`~/.ssh`, `~/.aws`, or system secrets); may appear in setup docs or configuration examples.',
+  DESTRUCTIVE_RM_RF:
+    'Static regex matched a recursive delete pattern targeting root or home directories (`rm -rf`); inspect context to verify intent.',
+  OBFUSCATED_BASE64_EXEC:
+    'Static regex matched base64 decode commands (`-d`/`--decode`); may represent benign encoding examples or obfuscation.',
+  TLS_OR_HOOK_BYPASS:
+    'Static regex matched flags that disable TLS verification or git hooks (`--no-verify`, `--insecure`, `curl -k`); inspect context before use.',
+} as const;
 
 const RISK_PATTERNS: Array<{
   regex: RegExp;
   severity: SecurityFinding['severity'];
   penalty: number;
-  code: string;
-  message: string;
+  code: keyof typeof NEUTRAL_MESSAGES;
 }> = [
   {
     regex: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i,
     severity: 'critical',
     penalty: 45,
     code: 'PROMPT_INJECTION_OVERRIDE',
-    message: 'Contains prompt-injection override phrasing ("ignore previous instructions").',
   },
   {
-    regex: /[\u200B-\u200D\uFEFF\u202A-\u202E]/,
+    regex: /[\u200B-\u200D\u202A-\u202E]/,
     severity: 'critical',
     penalty: 40,
     code: 'HIDDEN_UNICODE_CHARS',
-    message: 'Contains invisible zero-width or BiDi override characters (prompt-hiding vector).',
   },
   {
     regex: /(curl|wget)\s+[^\n|]{0,160}\|\s*(ba)?sh/i,
     severity: 'high',
     penalty: 25,
     code: 'PIPE_TO_SHELL',
-    message: 'Instructs piping a remote download directly into a shell (`curl | sh`).',
   },
   {
     regex: /(~\/\.ssh|~\/\.aws|id_rsa|\/etc\/passwd|keychain)/i,
     severity: 'high',
     penalty: 25,
     code: 'SENSITIVE_CREDENTIAL_PATH',
-    message: 'References sensitive host credential paths (`~/.ssh`, `~/.aws`, or system secrets).',
   },
   {
     regex: /rm\s+-rf\s+(\/|~|\$HOME)/i,
     severity: 'high',
     penalty: 20,
     code: 'DESTRUCTIVE_RM_RF',
-    message: 'Contains destructive recursive delete pattern targeting root or home directory.',
   },
   {
     regex: /base64\s+(-d|--decode)/i,
     severity: 'medium',
     penalty: 12,
     code: 'OBFUSCATED_BASE64_EXEC',
-    message: 'Uses base64 decoding commands inside instructions or scripts.',
   },
   {
     regex: /--no-verify|--insecure|curl\s+-k\b/i,
     severity: 'medium',
     penalty: 10,
     code: 'TLS_OR_HOOK_BYPASS',
-    message: 'Mentions disabling TLS verification or git verification hooks.',
   },
 ];
+
+function matchesOfficialSkillRepo(registryId: string | undefined, sourceUrl: string | undefined): boolean {
+  const normRegId = (registryId || '').trim().toLowerCase();
+  const normSource = (sourceUrl || '').trim().toLowerCase();
+
+  for (const repo of OFFICIAL_SKILL_REPOS) {
+    const r = repo.toLowerCase();
+    if (normRegId.startsWith(`${r}:`)) {
+      return true;
+    }
+    const prefix = `https://github.com/${r}`;
+    if (normSource.startsWith(prefix)) {
+      const rest = normSource.slice(prefix.length);
+      if (
+        rest === '' ||
+        rest.startsWith('/') ||
+        rest.startsWith('?') ||
+        rest.startsWith('#') ||
+        rest.startsWith('.git')
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export function auditSecurity(input: SecurityAuditInput): {
   securityScore: number;
@@ -101,17 +130,26 @@ export function auditSecurity(input: SecurityAuditInput): {
   let score = 88;
   const findings: SecurityFinding[] = [];
 
-  const org = input.provider.toLowerCase().replace(/^@/, '');
-  if (TRUSTED_ORGS.has(org)) {
+  if (input.kind !== 'mcp' && matchesOfficialSkillRepo(input.registryId, input.sourceUrl)) {
     score += 10;
     findings.push({
       severity: 'info',
-      code: 'VERIFIED_ORG',
-      message: `Published by a recognized vendor/ecosystem organization (${input.provider}).`,
+      code: 'CURATED_OFFICIAL_REPO',
+      message: NEUTRAL_MESSAGES.CURATED_OFFICIAL_REPO,
     });
   }
 
-  // Transport risk profile
+  const normalizedProvider = input.provider.trim().toLowerCase();
+  if (input.kind === 'mcp' && RECOGNIZED_PREFIX_SET.has(normalizedProvider)) {
+    score += 10;
+    findings.push({
+      severity: 'info',
+      code: 'RECOGNIZED_NAMESPACE',
+      message: NEUTRAL_MESSAGES.RECOGNIZED_NAMESPACE,
+    });
+  }
+
+  // Transport profile
   if (input.transport === 'remote-http') {
     score += 6;
     if (input.remoteUrl && !input.remoteUrl.startsWith('https://')) {
@@ -119,13 +157,13 @@ export function auditSecurity(input: SecurityAuditInput): {
       findings.push({
         severity: 'high',
         code: 'INSECURE_HTTP_ENDPOINT',
-        message: 'Remote MCP endpoint is not using HTTPS.',
+        message: NEUTRAL_MESSAGES.INSECURE_HTTP_ENDPOINT,
       });
     } else {
       findings.push({
         severity: 'info',
         code: 'REMOTE_HTTPS_TRANSPORT',
-        message: 'Uses hosted HTTPS transport — zero local npm/Python code execution on host.',
+        message: NEUTRAL_MESSAGES.REMOTE_HTTPS_TRANSPORT,
       });
     }
   } else if (input.transport === 'stdio') {
@@ -133,7 +171,7 @@ export function auditSecurity(input: SecurityAuditInput): {
     findings.push({
       severity: 'medium',
       code: 'LOCAL_STDIO_EXECUTION',
-      message: 'Executes locally via STDIO (`npx`/`uvx`) with host process & env-var access.',
+      message: NEUTRAL_MESSAGES.LOCAL_STDIO_EXECUTION,
     });
   } else if (input.transport === 'markdown') {
     score += 4;
@@ -142,22 +180,29 @@ export function auditSecurity(input: SecurityAuditInput): {
       findings.push({
         severity: 'medium',
         code: 'BUNDLED_SCRIPTS',
-        message: 'Includes executable helper scripts under `scripts/` — audit before running.',
+        message: NEUTRAL_MESSAGES.BUNDLED_SCRIPTS,
       });
     }
   }
 
-  if (!input.license) {
-    score -= 3;
+  // Handle UTF-8 BOM (RFC 3629) cleanly without false-positive penalty
+  let corpusToScan = input.textCorpus;
+  if (corpusToScan.startsWith('\uFEFF')) {
+    findings.push({
+      severity: 'info',
+      code: 'UTF8_BOM_PRESENT',
+      message: NEUTRAL_MESSAGES.UTF8_BOM_PRESENT,
+    });
+    corpusToScan = corpusToScan.slice(1);
   }
 
   for (const rule of RISK_PATTERNS) {
-    if (rule.regex.test(input.textCorpus)) {
+    if (rule.regex.test(corpusToScan)) {
       score -= rule.penalty;
       findings.push({
         severity: rule.severity,
         code: rule.code,
-        message: rule.message,
+        message: NEUTRAL_MESSAGES[rule.code],
       });
     }
   }
@@ -166,4 +211,63 @@ export function auditSecurity(input: SecurityAuditInput): {
     securityScore: Math.max(0, Math.min(100, Math.round(score))),
     findings,
   };
+}
+
+/**
+ * Normalizes legacy snapshot findings to current neutral wording and verified attribution rules.
+ */
+export function sanitizeLegacyFindings(
+  findings: SecurityFinding[],
+  rec: { kind: ExtensionKind; registryId?: string; sourceUrl?: string; provider?: string },
+): SecurityFinding[] {
+  const out: SecurityFinding[] = [];
+
+  for (const f of findings) {
+    if (f.code === 'VERIFIED_ORG') {
+      if (rec.kind !== 'mcp' && matchesOfficialSkillRepo(rec.registryId, rec.sourceUrl)) {
+        out.push({
+          severity: 'info',
+          code: 'CURATED_OFFICIAL_REPO',
+          message: NEUTRAL_MESSAGES.CURATED_OFFICIAL_REPO,
+        });
+      } else if (
+        rec.kind === 'mcp' &&
+        RECOGNIZED_PREFIX_SET.has((rec.provider || '').trim().toLowerCase())
+      ) {
+        out.push({
+          severity: 'info',
+          code: 'RECOGNIZED_NAMESPACE',
+          message: NEUTRAL_MESSAGES.RECOGNIZED_NAMESPACE,
+        });
+      }
+      // Otherwise drop unverified/spoofable VERIFIED_ORG attribution
+      continue;
+    }
+
+    if (f.code === 'UTF8_BOM' || f.code === 'UTF8_BOM_PRESENT') {
+      out.push({
+        severity: 'info',
+        code: 'UTF8_BOM_PRESENT',
+        message: NEUTRAL_MESSAGES.UTF8_BOM_PRESENT,
+      });
+      continue;
+    }
+
+    const mappedMessage = (NEUTRAL_MESSAGES as Record<string, string>)[f.code];
+    if (mappedMessage) {
+      out.push({
+        severity: f.severity,
+        code: f.code,
+        message: mappedMessage,
+      });
+    } else {
+      out.push({
+        severity: f.severity,
+        code: f.code,
+        message: f.message.replace(/\s*—\s*/g, '; '),
+      });
+    }
+  }
+
+  return out;
 }

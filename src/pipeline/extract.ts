@@ -1,28 +1,70 @@
+import {
+  getCrawlerUserAgent,
+  MAX_DESCRIPTION_CHARS,
+  MAX_TOOL_DESCRIPTION_CHARS,
+} from '../constants.js';
+import { applyContestedOverlay, loadContestedConfig } from '../overrides.js';
 import { computeScores, GENERIC_COLLISION_TOOL_NAMES } from '../scorer.js';
 import { auditSecurity } from '../security.js';
+import { isAllowedByRobots, type LookupFn, readResponseWithCap, safeFetch } from '../ssrf.js';
 import { countJsonTokens, countTokens } from '../tokenizer.js';
-import type { ExtensionRecord, MeasurementMethod, ToolSummary } from '../types.js';
-import type { DiscoveredMcp, DiscoveredRepoFile } from './discover.js';
+import type { ContestedConfig, ExtensionRecord, MeasurementMethod, ToolSummary } from '../types.js';
+import { type DiscoveredMcp, type DiscoveredRepoFile, fetchGitHubWithPoliteness } from './discover.js';
 
-interface RawMcpTool {
+export interface RawMcpTool {
   name?: string;
   description?: string;
   inputSchema?: unknown;
 }
 
+export interface ExtractMetrics {
+  blockedByRobots: number;
+  ssrfBlockedCount: number;
+  githubRateLimitRemaining?: number;
+  errorCount: number;
+}
+
+const MAX_PROBE_BYTES = 2 * 1024 * 1024;
+const MAX_REPO_FILE_BYTES = 1024 * 1024;
+
+function isAllowedMcpContentType(headerValue: string | null): boolean {
+  if (!headerValue) return false;
+  const mediaType = headerValue.split(';')[0].trim().toLowerCase();
+  return mediaType === 'application/json' || mediaType === 'text/event-stream';
+}
+
 /**
- * Safely probes a remote HTTP/Streamable-HTTP MCP server via JSON-RPC `initialize` -> `tools/list`.
- * Never executes any code locally. Returns null if auth-gated or unreachable.
+ * Safely probes a remote HTTP/Streamable-HTTP MCP server via read-only JSON-RPC `initialize` -> `tools/list`.
+ * Enforces SSRF protection, redirect validation, response size caps, Content-Type validation, and robots.txt.
  */
-async function probeRemoteMcpTools(remoteUrl: string): Promise<RawMcpTool[] | null> {
+export async function probeRemoteMcpTools(
+  remoteUrl: string,
+  options?: {
+    fetchFn?: typeof fetch;
+    lookupFn?: LookupFn;
+    checkRobots?: boolean;
+    metrics?: ExtractMetrics;
+  },
+): Promise<RawMcpTool[] | null> {
   try {
+    if (options?.checkRobots !== false) {
+      const allowed = await isAllowedByRobots(remoteUrl, {
+        fetchFn: options?.fetchFn,
+        lookupFn: options?.lookupFn,
+      });
+      if (!allowed) {
+        if (options?.metrics) options.metrics.blockedByRobots++;
+        return null;
+      }
+    }
+
     const baseHeaders: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
-      'User-Agent': 'ainfo-dev-auditor/1.0 (+https://ainfo.dev)',
+      'User-Agent': getCrawlerUserAgent('auditor'),
     };
 
-    const initRes = await fetch(remoteUrl, {
+    const initRes = await safeFetch(remoteUrl, {
       method: 'POST',
       headers: baseHeaders,
       body: JSON.stringify({
@@ -35,16 +77,25 @@ async function probeRemoteMcpTools(remoteUrl: string): Promise<RawMcpTool[] | nu
           clientInfo: { name: 'ainfo-dev-auditor', version: '1.0.0' },
         },
       }),
-      signal: AbortSignal.timeout(4500),
+      timeoutMs: 4500,
+      maxRedirects: 2,
+      maxBytes: MAX_PROBE_BYTES,
+      fetchFn: options?.fetchFn,
+      lookupFn: options?.lookupFn,
     });
 
-    if (!initRes.ok) return null;
+    if (!initRes.ok) {
+      await initRes.body?.cancel().catch(() => {});
+      return null;
+    }
 
     const sessionId = initRes.headers.get('mcp-session-id');
-    const listHeaders = { ...baseHeaders };
+    await initRes.body?.cancel().catch(() => {});
+
+    const listHeaders: Record<string, string> = { ...baseHeaders };
     if (sessionId) listHeaders['mcp-session-id'] = sessionId;
 
-    const listRes = await fetch(remoteUrl, {
+    const listRes = await safeFetch(remoteUrl, {
       method: 'POST',
       headers: listHeaders,
       body: JSON.stringify({
@@ -53,11 +104,24 @@ async function probeRemoteMcpTools(remoteUrl: string): Promise<RawMcpTool[] | nu
         method: 'tools/list',
         params: {},
       }),
-      signal: AbortSignal.timeout(4500),
+      timeoutMs: 4500,
+      maxRedirects: 2,
+      maxBytes: MAX_PROBE_BYTES,
+      fetchFn: options?.fetchFn,
+      lookupFn: options?.lookupFn,
     });
 
-    if (!listRes.ok) return null;
-    const rawText = await listRes.text();
+    if (!listRes.ok) {
+      await listRes.body?.cancel().catch(() => {});
+      return null;
+    }
+
+    if (!isAllowedMcpContentType(listRes.headers.get('content-type'))) {
+      await listRes.body?.cancel().catch(() => {});
+      return null;
+    }
+
+    const rawText = await readResponseWithCap(listRes, MAX_PROBE_BYTES);
 
     // Handle either direct JSON or SSE (`data: {...}`)
     let payload: { result?: { tools?: RawMcpTool[] } } | null = null;
@@ -80,20 +144,37 @@ async function probeRemoteMcpTools(remoteUrl: string): Promise<RawMcpTool[] | nu
       return tools;
     }
     return null;
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('SSRF') && options?.metrics) {
+      options.metrics.ssrfBlockedCount++;
+    }
     return null;
   }
 }
 
-export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<ExtensionRecord> {
+export async function extractAndScoreMcp(
+  item: DiscoveredMcp,
+  options?: {
+    fetchFn?: typeof fetch;
+    lookupFn?: LookupFn;
+    checkRobots?: boolean;
+    contestedConfig?: ContestedConfig;
+    metrics?: ExtractMetrics;
+  },
+): Promise<ExtensionRecord> {
   let tools: ToolSummary[] = [];
   let startupTokens = 0;
   let measurementMethod: MeasurementMethod = 'registry-metadata';
   let textCorpus = `${item.name}\n${item.description}\n${item.installCommand}`;
 
-  // 1. If remote HTTP MCP, attempt live safe `tools/list` probe
-  if (item.transport === 'remote-http' && item.remoteUrl) {
-    const liveTools = await probeRemoteMcpTools(item.remoteUrl);
+  // 1. If remote HTTP MCP (and not blocked by robots.txt), attempt live safe `tools/list` probe
+  if (item.transport === 'remote-http' && item.remoteUrl && !item.robotsBlocked) {
+    const liveTools = await probeRemoteMcpTools(item.remoteUrl, {
+      fetchFn: options?.fetchFn,
+      lookupFn: options?.lookupFn,
+      checkRobots: options?.checkRobots,
+      metrics: options?.metrics,
+    });
     if (liveTools && liveTools.length > 0) {
       measurementMethod = 'live-mcp-probe';
       tools = liveTools.map((t) => {
@@ -102,7 +183,7 @@ export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<Extension
         const tokens = countJsonTokens(t);
         return {
           name,
-          description: desc.slice(0, 180),
+          description: desc.slice(0, MAX_TOOL_DESCRIPTION_CHARS),
           tokens,
           isCollisionProne: GENERIC_COLLISION_TOOL_NAMES.has(name.toLowerCase()),
         };
@@ -112,10 +193,9 @@ export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<Extension
     }
   }
 
-  // 2. Fallback when auth-gated or STDIO-only: tokenize registry metadata + conservative schema envelope
+  // 2. Fallback when auth-gated, robots-disallowed, or STDIO-only: estimate from registry metadata
   if (measurementMethod === 'registry-metadata') {
     const metaTokens = countJsonTokens(item.rawServerJson);
-    // Estimate typical MCP schema overhead proportional to registry metadata richness when unprobed
     startupTokens = Math.max(450, Math.round(metaTokens * 2.4));
   }
 
@@ -126,6 +206,7 @@ export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<Extension
     sourceUrl: item.sourceUrl,
     remoteUrl: item.remoteUrl,
     provider: item.provider,
+    registryId: item.registryId,
   });
 
   const scores = computeScores({
@@ -148,17 +229,23 @@ export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<Extension
   if (startupTokens <= 1500) tags.add('lean');
   if (startupTokens >= 8000) tags.add('heavy-context');
 
-  return {
+  const rawDesc = (item.description || `Model Context Protocol server (${item.registryId}).`).slice(
+    0,
+    MAX_DESCRIPTION_CHARS,
+  );
+
+  const rec: ExtensionRecord = {
     slug: item.slug,
     name: item.name,
     kind: 'mcp',
     provider: item.provider,
-    description: item.description || `Model Context Protocol server (${item.registryId}).`,
+    description: rawDesc,
     sourceUrl: item.sourceUrl,
     registryId: item.registryId,
     version: item.version,
     transport: item.transport,
     measurementMethod,
+    estimated: measurementMethod === 'registry-metadata',
     installCommand: item.installCommand,
     remoteUrl: item.remoteUrl,
     startupTokens,
@@ -182,6 +269,8 @@ export async function extractAndScoreMcp(item: DiscoveredMcp): Promise<Extension
         : ['Claude Code', 'Cursor', 'Claude Desktop', 'Antigravity'],
     auditedAt: new Date().toISOString(),
   };
+
+  return applyContestedOverlay(rec, options?.contestedConfig || loadContestedConfig());
 }
 
 function parseFrontmatter(markdown: string): {
@@ -191,7 +280,8 @@ function parseFrontmatter(markdown: string): {
   frontmatterText: string;
   bodyText: string;
 } {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  const clean = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown;
+  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
   if (!match) {
     return { frontmatterText: '', bodyText: markdown };
   }
@@ -201,7 +291,6 @@ function parseFrontmatter(markdown: string): {
   const nameMatch = fm.match(/^name:\s*["']?([^\n"']+)["']?/m);
   const licenseMatch = fm.match(/^license:\s*["']?([^\n"']+)["']?/m);
 
-  // Extract single-line or folded multi-line description
   let description = '';
   const descIdx = fm.search(/^description:/m);
   if (descIdx !== -1) {
@@ -229,14 +318,34 @@ function parseFrontmatter(markdown: string): {
   };
 }
 
-export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise<ExtensionRecord | null> {
+export async function extractAndScoreRepoFile(
+  item: DiscoveredRepoFile,
+  options?: {
+    etagCache?: Map<string, { etag: string; body: string }>;
+    contestedConfig?: ContestedConfig;
+    metrics?: ExtractMetrics;
+    fetchFn?: typeof fetch;
+  },
+): Promise<ExtensionRecord | null> {
   try {
-    const res = await fetch(item.rawUrl, {
-      headers: { 'User-Agent': 'ainfo-dev-crawler/1.0 (+https://ainfo.dev)' },
-      signal: AbortSignal.timeout(10000),
+    const [owner, repoName] = item.repo.split('/');
+    const encodedPath = item.filePath.split('/').map(encodeURIComponent).join('/');
+    const contentsUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${encodedPath}?ref=${encodeURIComponent(item.branch)}`;
+
+    const res = await fetchGitHubWithPoliteness(contentsUrl, {
+      accept: 'application/vnd.github.raw+json',
+      timeoutMs: 10000,
+      maxBytes: MAX_REPO_FILE_BYTES,
+      etagCache: options?.etagCache,
+      metrics: options?.metrics,
+      fetchFn: options?.fetchFn,
     });
-    if (!res.ok) return null;
-    const content = await res.text();
+    if (!res.ok) {
+      if (options?.metrics) options.metrics.errorCount++;
+      return null;
+    }
+
+    const content = res.text;
     if (!content.trim()) return null;
 
     let name = item.filePath.split('/').slice(-2, -1)[0] || item.repo.split('/')[1];
@@ -254,7 +363,7 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
       };
       name = parsed.name || name;
       description = parsed.description || `Agent plugin bundle from ${item.repo}.`;
-      license = parsed.license;
+      license = parsed.license || item.repoLicense;
       startupTokens = countTokens(`${name}: ${description}`);
       activationTokens = countTokens(content);
     } else {
@@ -263,6 +372,7 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
       description =
         fm.description ||
         content
+          .replace(/^\uFEFF/, '')
           .replace(/^---[\s\S]*?---/, '')
           .replace(/[#>*`]/g, '')
           .trim()
@@ -270,9 +380,8 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
           .find((l) => l.trim().length > 20)
           ?.slice(0, 220) ||
         `Agent ${item.kind} from ${item.repo}.`;
-      license = fm.license;
+      license = fm.license || item.repoLicense;
 
-      // Progressive disclosure: only name + description are always-on at startup; full SKILL.md loads on activation
       startupTokens = countTokens(`${name}: ${description}`);
       activationTokens = countTokens(fm.bodyText);
     }
@@ -285,6 +394,7 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
       hasScripts: item.hasScripts,
       license,
       provider: item.provider,
+      registryId: item.registryId,
     });
 
     const scores = computeScores({
@@ -309,17 +419,18 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
         ? `npx skills add ${item.repo}`
         : `git clone https://github.com/${item.repo}.git`;
 
-    return {
+    const rec: ExtensionRecord = {
       slug: item.slug,
       name,
       kind: item.kind,
       provider: item.provider,
-      description: description.slice(0, 320),
+      description: description.slice(0, MAX_DESCRIPTION_CHARS),
       sourceUrl: item.sourceUrl,
       registryId: item.registryId,
       version: item.branch,
       transport: item.kind === 'plugin' ? 'bundle' : 'markdown',
       measurementMethod: 'static-skill-md',
+      estimated: false,
       installCommand,
       license,
       stars: item.stars,
@@ -341,7 +452,10 @@ export async function extractAndScoreRepoFile(item: DiscoveredRepoFile): Promise
       compatibleClients: ['Claude Code', 'Cursor', 'Antigravity', 'Codex', 'GitHub Copilot'],
       auditedAt: new Date().toISOString(),
     };
+
+    return applyContestedOverlay(rec, options?.contestedConfig || loadContestedConfig());
   } catch {
+    if (options?.metrics) options.metrics.errorCount++;
     return null;
   }
 }

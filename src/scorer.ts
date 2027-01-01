@@ -128,17 +128,17 @@ export function computeScores(params: {
 
   const grade = scoreToGrade(overallScore);
 
-  let verdict = 'Balanced context footprint and clean architecture.';
+  let verdict = 'Moderate context footprint in this static snapshot.';
   if (params.findings.some((f) => f.severity === 'critical')) {
-    verdict = 'Critical security or prompt-injection risk detected — audit manually before installing.';
+    verdict = 'Critical-tier static pattern matched (may be a false positive) — inspect upstream source before use.';
   } else if (params.kind === 'mcp' && params.startupTokens >= 8000) {
-    verdict = `Heavy context hog (${params.startupTokens.toLocaleString()} tokens/turn) — enable selectively or proxy behind lazy discovery.`;
+    verdict = `High startup token footprint (${params.startupTokens.toLocaleString('en-US')} tok/turn) — consider selective or lazy loading.`;
   } else if (params.kind === 'mcp' && params.startupTokens <= 1500 && params.securityScore >= 85) {
-    verdict = 'Ultra-lean, agent-friendly MCP safe to keep enabled globally.';
+    verdict = 'Low startup token footprint with no flagged static patterns in this snapshot.';
   } else if (params.kind !== 'mcp' && params.startupTokens <= 90 && params.activationTokens <= 2500) {
-    verdict = 'Clean progressive-disclosure skill with minimal idle context tax.';
+    verdict = 'Progressive-disclosure footprint with compact startup metadata.';
   } else if (params.kind !== 'mcp' && params.activationTokens > 5500) {
-    verdict = 'Large instruction body — consider splitting references to avoid truncation.';
+    verdict = 'Large activation body — consider splitting references to reduce context usage.';
   }
 
   return {
@@ -149,4 +149,38 @@ export function computeScores(params: {
     collisionTools,
     verdict,
   };
+}
+
+/**
+ * Normalizes legacy baseline snapshot verdict strings to neutral heuristic wording.
+ */
+export function sanitizeLegacyVerdict(
+  verdict: string,
+  rec: { kind: ExtensionKind; startupTokens: number },
+): string {
+  const v = (verdict || '').trim();
+  if (!v) return 'Moderate context footprint in this static snapshot.';
+
+  if (/critical security|prompt-injection risk detected/i.test(v)) {
+    return 'Critical-tier static pattern matched (may be a false positive) — inspect upstream source before use.';
+  }
+  if (/heavy context hog/i.test(v)) {
+    return `High startup token footprint (${rec.startupTokens.toLocaleString('en-US')} tok/turn) — consider selective or lazy loading.`;
+  }
+  if (/safe to keep enabled globally|ultra-lean, agent-friendly mcp/i.test(v)) {
+    return 'Low startup token footprint with no flagged static patterns in this snapshot.';
+  }
+  if (/clean progressive-disclosure skill/i.test(v)) {
+    return 'Progressive-disclosure footprint with compact startup metadata.';
+  }
+  if (/large instruction body/i.test(v)) {
+    return 'Large activation body — consider splitting references to reduce context usage.';
+  }
+  if (/balanced context footprint and clean architecture/i.test(v)) {
+    return 'Moderate context footprint in this static snapshot.';
+  }
+  if (/malicious|backdoor|compromised|risk detected|unsafe/i.test(v)) {
+    return 'Static heuristic pattern matched in this snapshot — inspect upstream source before use.';
+  }
+  return v;
 }

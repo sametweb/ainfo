@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Status and waitlist landing states | ainfo.dev</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ainfo-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8FAFC;
+      --surface-2: #F1F5F9;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --text: #0F172A;
+      --muted: #475569;
+      --dim: #58677E;
+      --accent: #2563EB;
+      --accent-ink: #FFFFFF;
+      --ok: #047857;
+      --warn: #B45309;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0F172A;
+        --surface: #1E293B;
+        --surface-2: #273449;
+        --border: #334155;
+        --border-strong: #475569;
+        --text: #F8FAFC;
+        --muted: #CBD5E1;
+        --dim: #94A3B8;
+        --accent: #60A5FA;
+        --accent-ink: #0F172A;
+        --ok: #34D399;
+        --warn: #FBBF24;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0F172A;
+      --surface: #1E293B;
+      --surface-2: #273449;
+      --border: #334155;
+      --border-strong: #475569;
+      --text: #F8FAFC;
+      --muted: #CBD5E1;
+      --dim: #94A3B8;
+      --accent: #60A5FA;
+      --accent-ink: #0F172A;
+      --ok: #34D399;
+      --warn: #FBBF24;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 16px; line-height: 24px;
+      min-height: 100vh; display: flex; flex-direction: column;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; font-size: inherit; color: inherit; }
+    h1 { text-wrap: balance; }
+    p { text-wrap: pretty; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--surface); color: var(--text); padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 8px; z-index: 100; font-size: 14px; line-height: 20px; }
+    .skip-link:focus { left: 16px; }
+    .wrap-wide { max-width: 1080px; margin: 0 auto; padding: 0 24px; width: 100%; }
+
+    .mock-bar { background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; line-height: 16px; color: var(--dim); padding: 8px 0; }
+    .mock-bar .wrap-wide { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .mock-links { display: flex; gap: 16px; flex-wrap: wrap; }
+    .mock-links a:hover, .mock-links a[aria-current="page"] { color: var(--text); }
+    .mock-links a[aria-current="page"] { font-weight: 600; }
+
+    header { border-bottom: 1px solid var(--border); background: var(--bg); }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+    .logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; line-height: 24px; letter-spacing: -0.02em; }
+    .logo-mark { width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700; }
+    .nav-right { display: flex; align-items: center; gap: 20px; font-size: 14px; line-height: 20px; color: var(--muted); }
+    .nav-right a:hover { color: var(--text); }
+    .theme-btn {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+
+    main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 48px 24px 64px; }
+    .state-tabs { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-bottom: 32px; max-width: 720px; }
+    .st-tab {
+      background: transparent; border: 1px solid var(--border); color: var(--dim);
+      font-size: 12px; line-height: 16px; font-weight: 500;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer;
+    }
+    .st-tab:hover { color: var(--text); background: var(--surface); }
+    .st-tab.active { background: var(--surface); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+    .status-card {
+      width: 100%; max-width: 520px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; padding: 32px;
+    }
+    .code-tag { font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--dim); margin-bottom: 12px; }
+    .code-tag.ok { color: var(--ok); }
+    .code-tag.warn { color: var(--warn); }
+    h1 { font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: -0.02em; }
+    p { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 12px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
+    .btn-primary { background: var(--accent); color: var(--accent-ink); font-size: 14px; line-height: 20px; font-weight: 600; padding: 8px 16px; border-radius: 8px; }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-secondary { background: var(--bg); border: 1px solid var(--border-strong); color: var(--text); font-size: 14px; line-height: 20px; font-weight: 500; padding: 8px 16px; border-radius: 8px; }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0 48px; font-size: 12px; line-height: 16px; color: var(--dim); }
+    .footer-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a:hover { color: var(--text); }
+    .footer-legal { margin-top: 16px; max-width: 72ch; }
+
+    @media (max-width: 680px) { .wrap-wide { padding: 0 16px; } .status-card { padding: 24px 16px; } .btn-primary, .btn-secondary, .st-tab, .theme-btn { min-height: 44px; display: inline-flex; align-items: center; } }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="mock-bar">
+    <div class="wrap-wide">
+      <span>Canonical mockup: Status and waitlist pages</span>
+      <nav class="mock-links" aria-label="Mockup pages">
+        <a href="index.html">Home index</a>
+        <a href="item-detail.html">Item detail</a>
+        <a href="legal-and-methodology.html">Legal and methodology</a>
+        <a href="status-and-waitlist.html" aria-current="page">Status and waitlist</a>
+      </nav>
+    </div>
+  </div>
+
+  <header>
+    <div class="wrap-wide nav">
+      <a href="index.html" class="logo"><span class="logo-mark" aria-hidden="true">ai</span><span>ainfo.dev</span></a>
+      <nav class="nav-right" aria-label="Primary">
+        <a href="legal-and-methodology.html#methodology">Methodology</a>
+        <button type="button" class="theme-btn" id="themeToggle" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <div class="state-tabs" role="group" aria-label="Status page previews">
+      <button type="button" class="st-tab active" data-view="gone-legacy">410 legacy retired</button>
+      <button type="button" class="st-tab" data-view="gone-optout">410 opted out</button>
+      <button type="button" class="st-tab" data-view="not-found">404 not found</button>
+      <button type="button" class="st-tab" data-view="unavailable">503 unavailable</button>
+      <button type="button" class="st-tab" data-view="confirm-ok">Confirm valid</button>
+      <button type="button" class="st-tab" data-view="confirm-exp">Confirm expired</button>
+      <button type="button" class="st-tab" data-view="unsub-ok">Unsubscribe valid</button>
+      <button type="button" class="st-tab" data-view="unsub-bad">Unsubscribe invalid</button>
+    </div>
+
+    <article class="status-card" id="card"></article>
+  </main>
+
+  <footer>
+    <div class="wrap-wide">
+      <div class="footer-top">
+        <span><strong>ainfo.dev</strong> GCS snapshot 2027-01-01</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="legal-and-methodology.html#methodology">Methodology</a>
+          <a href="legal-and-methodology.html#dispute">Dispute / Opt-Out</a>
+          <a href="legal-and-methodology.html#privacy">Privacy Policy</a>
+          <a href="legal-and-methodology.html#terms">Terms &amp; Disclaimers</a>
+          <a href="#api">REST API</a>
+          <a href="#llms">llms.txt</a>
+          <a href="#sitemap">Sitemap</a>
+        </nav>
+      </div>
+      <p class="footer-legal">
+        All product names, logos, and trademarks are property of their respective owners. ainfo.dev is an independent project and is not affiliated with or endorsed by any listed vendor or registry. Grades are point-in-time automated static heuristics, not security audits or endorsements.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    function isDarkNow() {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr) return attr === 'dark';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    function syncThemeBtn() {
+      const dark = isDarkNow();
+      const b = document.getElementById('themeToggle');
+      b.textContent = dark ? 'Light mode' : 'Dark mode';
+      b.setAttribute('aria-pressed', String(dark));
+    }
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      const next = isDarkNow() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('ainfo-theme', next); } catch (e) {}
+      syncThemeBtn();
+    });
+
+    const VIEWS = {
+      'gone-legacy': {
+        tag: 'HTTP 410 Retired page', cls: '',
+        h: 'This page has been retired',
+        p: 'ainfo.dev previously hosted static LLM comparison articles and has moved to a token-tax and static security registry for MCP servers, skills, plugins, and subagents.',
+        a1: ['Browse registry', 'index.html'],
+        a2: ['Read methodology', 'legal-and-methodology.html#methodology'],
+      },
+      'gone-optout': {
+        tag: 'HTTP 410 Removed', cls: '',
+        h: 'Removed at maintainer request',
+        p: "This extension entry is no longer listed in the ainfo.dev registry at the maintainer's request.",
+        a1: ['Browse registry', 'index.html'],
+        a2: ['Dispute / Opt-Out policy', 'legal-and-methodology.html#dispute'],
+      },
+      'not-found': {
+        tag: 'HTTP 404 Not found', cls: '',
+        h: 'Extension not found',
+        p: 'We could not find that extension in the current snapshot. Search by name, provider, or tool.',
+        a1: ['Search registry', 'index.html'],
+        a2: ['Read methodology', 'legal-and-methodology.html#methodology'],
+      },
+      'unavailable': {
+        tag: 'HTTP 503 Unavailable', cls: 'warn',
+        h: 'Catalog snapshot unavailable',
+        p: 'ainfo.dev is temporarily unable to load the extension catalog snapshot. Retry shortly.',
+        a1: ['Retry', 'index.html'],
+        a2: ['Read methodology', 'legal-and-methodology.html#methodology'],
+      },
+      'confirm-ok': {
+        tag: 'HTTP 200 Confirmed', cls: 'ok',
+        h: 'Email confirmed',
+        p: 'You are on the ainfo.dev Pro / CI GitHub Action waitlist. We only email about launch updates, and every email includes a one-click unsubscribe link.',
+        a1: ['Browse registry', 'index.html'],
+        a2: ['Privacy Policy', 'legal-and-methodology.html#privacy'],
+      },
+      'confirm-exp': {
+        tag: 'HTTP 410 Link expired', cls: 'warn',
+        h: 'Confirmation link invalid or expired',
+        p: 'Confirmation links expire after 7 days or may already have been used. Submit your email again for a new link.',
+        a1: ['Return to waitlist', 'index.html#waitlist'],
+        a2: ['Browse registry', 'index.html'],
+      },
+      'unsub-ok': {
+        tag: 'HTTP 200 Unsubscribed', cls: 'ok',
+        h: 'You have been unsubscribed',
+        p: 'Your email has been removed from the waitlist. We keep a minimal suppression hash for 30 days to prevent accidental re-emailing, then delete it. To request immediate erasure, visit our Privacy Policy.',
+        a1: ['Browse registry', 'index.html'],
+        a2: ['Privacy Policy', 'legal-and-methodology.html#privacy'],
+      },
+      'unsub-bad': {
+        tag: 'HTTP 400 Invalid link', cls: 'warn',
+        h: 'Unsubscribe link not recognized',
+        p: 'This link is invalid or expired. If you still need removal, use the email contact listed in our Privacy Policy.',
+        a1: ['Privacy Policy', 'legal-and-methodology.html#privacy'],
+        a2: ['Browse registry', 'index.html'],
+      },
+    };
+
+    function show(key) {
+      const v = VIEWS[key];
+      document.querySelectorAll('.st-tab').forEach((b) => b.classList.toggle('active', b.dataset.view === key));
+      document.getElementById('card').innerHTML =
+        '<div class="code-tag ' + v.cls + '">' + v.tag + '</div>' +
+        '<h1>' + v.h + '</h1>' +
+        '<p>' + v.p + '</p>' +
+        '<div class="actions">' +
+          '<a class="btn-primary" href="' + v.a1[1] + '">' + v.a1[0] + '</a>' +
+          '<a class="btn-secondary" href="' + v.a2[1] + '">' + v.a2[0] + '</a>' +
+        '</div>';
+    }
+
+    document.querySelectorAll('.st-tab').forEach((b) => b.addEventListener('click', () => show(b.dataset.view)));
+    syncThemeBtn();
+    show('gone-legacy');
+  </script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "meta": {
+    "action": "before_add",
+    "scope": "project",
+    "dept": "swe",
+    "rule": "Always use Node 22 in this repo by prefixing Node/npm/tsx commands with fnm exec --using=22."
+  },
+  "createdAt": "2027-01-01T05:57:20.949Z",
+  "store": {
+    "version": 1,
+    "counters": {
+      "G": 0,
+      "DIR": 0,
+      "PM": 0,
+      "LG": 0,
+      "UX": 0,
+      "SL": 0,
+      "SW": 0
+    },
+    "rules": [],
+    "log": []
+  }
+}

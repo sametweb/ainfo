@@ -13,7 +13,8 @@
     "pipeline": "tsx src/pipeline/run-pipeline.ts",
     "pipeline:prod": "node --no-warnings=ExperimentalWarning dist/pipeline/run-pipeline.js",
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --no-warnings=ExperimentalWarning --test 'tests/*.test.mjs'"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.16.0",

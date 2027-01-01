@@ -1,0 +1,52 @@
+name: Opt-Out, Delisting, or Takedown Request
+description: Request removal of an MCP server, Skill, Plugin, or Subagent from ainfo.dev (maintainer opt-out or DMCA § 512).
+title: "[Opt-Out / Removal]: <extension slug or repo>"
+labels: ["opt-out", "takedown"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to request delisting of an extension, remote MCP endpoint, or repository from **ainfo.dev**.
+        - Target SLAs: **2 business days** acknowledgment, **5 business days** removal (`config/opt-out.json` + historical GCS purge) and `410 Gone` response for direct item URLs.
+        - If you prefer private communication (including formal DMCA § 512 notices), use the contact email published on `https://ainfo.dev/dispute` or `https://ainfo.dev/terms`.
+        - Please do **not** post private personal data in this public GitHub issue.
+  - type: dropdown
+    id: request_category
+    attributes:
+      label: Removal Category
+      options:
+        - Maintainer Opt-Out / Delisting
+        - Remote MCP Probe Opt-Out
+        - Copyright / DMCA § 512 Notice
+        - Trademark / Attribution Correction
+    validations:
+      required: true
+  - type: input
+    id: target_identifier
+    attributes:
+      label: Target Slug, URL, or Repository
+      description: Provide the ainfo.dev slug, registry ID, domain, or GitHub owner/repo to exclude.
+      placeholder: "mcp-example-server or https://github.com/owner/repo"
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Relationship & Verification
+      description: Explain your relationship to the project (e.g., repository maintainer, domain owner, authorized agent) and how we can verify control (e.g., filing from a maintainer GitHub account or matching upstream repo metadata).
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Details (optional)
+      description: Any relevant context or specific URLs/versions to suppress.
+    validations:
+      required: false
+  - type: checkboxes
+    id: public_issue_notice
+    attributes:
+      label: Public Issue Acknowledgment
+      options:
+        - label: I understand GitHub Issues are public and have omitted sensitive personal information.
+          required: true

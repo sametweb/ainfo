@@ -6,9 +6,47 @@ export type MeasurementMethod =
   | 'live-mcp-probe'
   | 'static-skill-md'
   | 'static-ast'
-  | 'registry-metadata';
+  | 'registry-metadata'
+  | 'self-measured';
+
+export type DataSource = 'gcs' | 'local-fallback' | 'unavailable';
 
 export type Grade = 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+
+export interface ReviewStatus {
+  status: 'under-review';
+  since: string;
+  findingCodes: string[];
+  ticketRef?: string;
+}
+
+export interface OptOutEntry {
+  match: string;
+  type: 'slug' | 'registryId' | 'domain' | 'repo';
+  reason: string;
+  requestedAt: string;
+  ticketRef: string;
+}
+
+export interface OptOutConfig {
+  slugs: string[];
+  registryIds: string[];
+  domains: string[];
+  repos: string[];
+  entries?: OptOutEntry[];
+}
+
+export interface ContestedEntry {
+  slug: string;
+  findingCodes: string[];
+  since: string;
+  ticketRef?: string;
+  note?: string;
+}
+
+export interface ContestedConfig {
+  entries: ContestedEntry[];
+}
 
 export interface ToolSummary {
   name: string;
@@ -34,12 +72,13 @@ export interface ExtensionRecord {
   version: string;
   transport: TransportType;
   measurementMethod: MeasurementMethod;
+  estimated: boolean;
   installCommand: string;
   remoteUrl?: string;
   license?: string;
   stars?: number;
 
-  // Token tax metrics (measured via o200k_base / cl100k_base)
+  // Token tax metrics (measured via o200k_base)
   startupTokens: number;      // Always-on context tax injected on EVERY prompt
   activationTokens: number;   // Tokens loaded when skill/docs are triggered
   totalTokens: number;        // startupTokens + activationTokens
@@ -57,6 +96,7 @@ export interface ExtensionRecord {
   verdict: string;
 
   findings: SecurityFinding[];
+  reviewStatus?: ReviewStatus;
   tags: string[];
   compatibleClients: string[];
   auditedAt: string;
@@ -87,6 +127,8 @@ export interface StackCheckResult {
   totalStartupTokens: number;
   totalActivationTokens: number;
   totalTools: number;
+  estimatedCount: number;
+  hasEstimated: boolean;
   estCostPer1kTurnsSonnetUsd: number;
   estCostPer1kTurnsOpusUsd: number;
   collisions: Array<{ toolName: string; extensions: string[] }>;

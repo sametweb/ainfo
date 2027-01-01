@@ -1,0 +1,60 @@
+name: Dispute Finding or Request Re-Scan
+description: Contest a static heuristic finding, report a false positive, or request a snapshot re-scan on ainfo.dev.
+title: "[Dispute / Re-Scan]: <extension slug>"
+labels: ["dispute", "rescan"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping keep **ainfo.dev** accurate.
+        - All grades and flags on ainfo.dev are automated, point-in-time static heuristics (not security audits or accusations).
+        - Target SLAs: **2 business days** acknowledgment, **5 business days** re-scan/review (`24–48 hours` for urgent suppression of verified maintainer notices).
+        - Please do **not** post private emails, phone numbers, or sensitive personal data in this public issue.
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: Request Type
+      description: Select whether you want a fresh crawl/re-scan or are contesting a specific finding.
+      options:
+        - Request re-scan
+        - Contest a finding / false positive
+    validations:
+      required: true
+  - type: input
+    id: slug
+    attributes:
+      label: Extension Slug
+      description: The URL slug from ainfo.dev/item/<slug>
+      placeholder: mcp-example-server
+    validations:
+      required: true
+  - type: input
+    id: snapshot_version
+    attributes:
+      label: Snapshot Version (optional)
+      description: Snapshot timestamp shown on the item page or API response.
+      placeholder: "2027-01-01T06-00-00-000Z"
+    validations:
+      required: false
+  - type: input
+    id: upstream_url
+    attributes:
+      label: Upstream Source URL
+      description: Link to the public GitHub repository, npm/PyPI package, or MCP registry entry.
+      placeholder: "https://github.com/owner/repo"
+    validations:
+      required: true
+  - type: textarea
+    id: explanation
+    attributes:
+      label: Explanation & Context
+      description: Describe what changed upstream (e.g., removed pattern, fixed manifest, live MCP endpoint reachable) or why the heuristic pattern is a false positive (e.g., benign documentation example).
+    validations:
+      required: true
+  - type: checkboxes
+    id: public_issue_notice
+    attributes:
+      label: Public Issue Acknowledgment
+      options:
+        - label: I understand GitHub Issues are public and I have omitted personal contact details (if private correspondence is needed, email the contact listed on ainfo.dev/dispute).
+          required: true

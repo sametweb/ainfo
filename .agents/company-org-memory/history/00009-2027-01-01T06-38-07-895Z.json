@@ -1,0 +1,210 @@
+{
+  "meta": {
+    "action": "before_add",
+    "scope": "project",
+    "dept": "ux",
+    "rule": "Consult .agents/knowledge/ux/INDEX.md and the 4 linked agenticskills.io guides (unslop, landing-page-design, web-design-engineer, frontend-design) for full visual-system, layout, copy, and critique details when edge cases arise."
+  },
+  "createdAt": "2027-01-01T06:38:07.896Z",
+  "store": {
+    "version": 1,
+    "counters": {
+      "G": 0,
+      "DIR": 0,
+      "PM": 0,
+      "LG": 0,
+      "UX": 7,
+      "SL": 0,
+      "SW": 1
+    },
+    "rules": [
+      {
+        "id": "P-SW-001",
+        "tier": "project",
+        "department": "swe",
+        "alsoAppliesTo": [
+          "director"
+        ],
+        "rule": "Always use Node 22 in this repo by prefixing Node/npm/tsx commands with fnm exec --using=22.",
+        "rationale": "Repo requires Node >=22.12.0 for built-in node:sqlite FTS5.",
+        "source": "VP Directive",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T05:57:20.949Z"
+      },
+      {
+        "id": "P-UX-001",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe"
+        ],
+        "rule": "Keep UI chrome quiet (tinted neutrals + one restrained accent) with flat backgrounds; ban decorative background gradients, glowing boxes, scattered card shadows, and emoji labels—spend visual richness on one clear product focal moment.",
+        "rationale": "Unslop 'Quiet chrome / One bright element' + Landing Page Design B4 flat backgrounds + Frontend Design self-critique.",
+        "source": "Doc: agenticskills.io/skills/{unslop,frontend-design}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.692Z"
+      },
+      {
+        "id": "P-UX-002",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe"
+        ],
+        "rule": "Eliminate generic AI-slop tells: avoid ALL-CAPS eyebrows above every heading, middle-dot meta strings ('A · B · C'), 'WORD — fragment' labels, appended '→' on buttons/links, single-word color/italic accents in headlines, and decorative '01/02/03' numbers on non-sequential content.",
+        "rationale": "Frontend Design calibration checklist & Unslop audit signs.",
+        "source": "Doc: agenticskills.io/skills/{frontend-design,unslop}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.722Z"
+      },
+      {
+        "id": "P-UX-003",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe"
+        ],
+        "rule": "Align all spacing (margins, paddings, gaps) to a 4px grid with tighter internal grouping than inter-section gaps; never put a single-side accent border on a card (borders go all around or not at all); compute nested radii as inner = outer - gap when gap < 32px and result > 2px.",
+        "rationale": "Unslop Pass 1 (4px grid) + Landing Page Design B2/B3/B4.",
+        "source": "Doc: agenticskills.io/skills/{unslop,landing-page-design}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.751Z"
+      },
+      {
+        "id": "P-UX-004",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe"
+        ],
+        "rule": "Use one primary typeface family (plus monospace strictly for code/tabular data), cap heading weight at semibold/bold (no 900/black, no italics in UI), keep prose < 80ch (hero text <= 680px), use disciplined type-scale steps, and apply text-wrap: balance on headings and text-wrap: pretty on body copy.",
+        "rationale": "Frontend Design typography principles + Landing Page Design B1/B5.",
+        "source": "Doc: agenticskills.io/skills/{frontend-design,landing-page-design}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.780Z"
+      },
+      {
+        "id": "P-UX-005",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe",
+          "sales"
+        ],
+        "rule": "Keep UI copy plain, sentence-case, active-voice, and user-first with one clear primary CTA above the fold: use verb+outcome CTAs (never 'Submit' or 'Learn more'), match button labels to confirmation toasts, and make error/empty states give direct next-step instructions.",
+        "rationale": "Landing Page Design A4/A5 + Frontend Design 'More on writing in design'.",
+        "source": "Doc: agenticskills.io/skills/{landing-page-design,frontend-design}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.810Z"
+      },
+      {
+        "id": "P-UX-006",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "swe"
+        ],
+        "rule": "Animate only transform and opacity with weighted deceleration (cubic-bezier(0.22, 1, 0.36, 1)) and respect prefers-reduced-motion; reserve motion for direct user-action feedback or one deliberate reveal—never scatter fade-up entrances or hover lifts across every card.",
+        "rationale": "Frontend Design motion principle + Landing Page Design B7.",
+        "source": "Doc: agenticskills.io/skills/{frontend-design,landing-page-design}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.839Z"
+      },
+      {
+        "id": "P-UX-007",
+        "tier": "project",
+        "department": "ux",
+        "alsoAppliesTo": [
+          "director"
+        ],
+        "rule": "Root every redesign in existing source code and real product data before proposing changes (Code >> Screenshots), verify external product facts before designing around them, and inspect rendered views across desktop/mobile and keyboard focus—never redesign a working screen just to be different.",
+        "rationale": "Web Design Engineer Steps 0 & 2 + Unslop 'Decide how much to change' & 'Look at the screen'.",
+        "source": "Doc: agenticskills.io/skills/{web-design-engineer,unslop}",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T06:38:07.868Z"
+      }
+    ],
+    "log": [
+      {
+        "timestamp": "2027-01-01T05:57:20.949Z",
+        "action": "ADD",
+        "ruleId": "P-SW-001",
+        "scope": "project:swe,director",
+        "summary": "Always use Node 22 in this repo by prefixing Node/npm/tsx commands with fnm exec --using=22."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.692Z",
+        "action": "ADD",
+        "ruleId": "P-UX-001",
+        "scope": "project:ux,swe",
+        "summary": "Keep UI chrome quiet (tinted neutrals + one restrained accent) with flat backgrounds; ban decorative background gradients, glowing boxes, scattered card shadows, and emoji labels—spend visual richness on one clear product focal moment."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.722Z",
+        "action": "ADD",
+        "ruleId": "P-UX-002",
+        "scope": "project:ux,swe",
+        "summary": "Eliminate generic AI-slop tells: avoid ALL-CAPS eyebrows above every heading, middle-dot meta strings ('A · B · C'), 'WORD — fragment' labels, appended '→' on buttons/links, single-word color/italic accents in headlines, and decorative '01/02/03' numbers on non-sequential content."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.751Z",
+        "action": "ADD",
+        "ruleId": "P-UX-003",
+        "scope": "project:ux,swe",
+        "summary": "Align all spacing (margins, paddings, gaps) to a 4px grid with tighter internal grouping than inter-section gaps; never put a single-side accent border on a card (borders go all around or not at all); compute nested radii as inner = outer - gap when gap < 32px and result > 2px."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.780Z",
+        "action": "ADD",
+        "ruleId": "P-UX-004",
+        "scope": "project:ux,swe",
+        "summary": "Use one primary typeface family (plus monospace strictly for code/tabular data), cap heading weight at semibold/bold (no 900/black, no italics in UI), keep prose < 80ch (hero text <= 680px), use disciplined type-scale steps, and apply text-wrap: balance on headings and text-wrap: pretty on body copy."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.810Z",
+        "action": "ADD",
+        "ruleId": "P-UX-005",
+        "scope": "project:ux,swe,sales",
+        "summary": "Keep UI copy plain, sentence-case, active-voice, and user-first with one clear primary CTA above the fold: use verb+outcome CTAs (never 'Submit' or 'Learn more'), match button labels to confirmation toasts, and make error/empty states give direct next-step instructions."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.839Z",
+        "action": "ADD",
+        "ruleId": "P-UX-006",
+        "scope": "project:ux,swe",
+        "summary": "Animate only transform and opacity with weighted deceleration (cubic-bezier(0.22, 1, 0.36, 1)) and respect prefers-reduced-motion; reserve motion for direct user-action feedback or one deliberate reveal—never scatter fade-up entrances or hover lifts across every card."
+      },
+      {
+        "timestamp": "2027-01-01T06:38:07.868Z",
+        "action": "ADD",
+        "ruleId": "P-UX-007",
+        "scope": "project:ux,director",
+        "summary": "Root every redesign in existing source code and real product data before proposing changes (Code >> Screenshots), verify external product facts before designing around them, and inspect rendered views across desktop/mobile and keyboard focus—never redesign a working screen just to be different."
+      }
+    ]
+  }
+}

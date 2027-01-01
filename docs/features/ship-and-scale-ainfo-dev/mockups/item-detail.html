@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>workspace-tools token tax and heuristic summary | ainfo.dev</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ainfo-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8FAFC;
+      --surface-2: #F1F5F9;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --text: #0F172A;
+      --muted: #475569;
+      --dim: #58677E;
+      --accent: #2563EB;
+      --accent-ink: #FFFFFF;
+      --accent-soft: rgba(37, 99, 235, 0.08);
+      --ok: #047857;
+      --ok-soft: rgba(4, 120, 87, 0.08);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.08);
+      --info: #1D4ED8;
+      --info-soft: rgba(29, 78, 216, 0.08);
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0F172A;
+        --surface: #1E293B;
+        --surface-2: #273449;
+        --border: #334155;
+        --border-strong: #475569;
+        --text: #F8FAFC;
+        --muted: #CBD5E1;
+        --dim: #94A3B8;
+        --accent: #60A5FA;
+        --accent-ink: #0F172A;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --ok: #34D399;
+        --ok-soft: rgba(52, 211, 153, 0.14);
+        --warn: #FBBF24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --info: #7DD3FC;
+        --info-soft: rgba(125, 211, 252, 0.14);
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0F172A;
+      --surface: #1E293B;
+      --surface-2: #273449;
+      --border: #334155;
+      --border-strong: #475569;
+      --text: #F8FAFC;
+      --muted: #CBD5E1;
+      --dim: #94A3B8;
+      --accent: #60A5FA;
+      --accent-ink: #0F172A;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --ok: #34D399;
+      --ok-soft: rgba(52, 211, 153, 0.14);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --info: #7DD3FC;
+      --info-soft: rgba(125, 211, 252, 0.14);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 16px; line-height: 24px;
+      min-height: 100vh; -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; font-size: inherit; color: inherit; }
+    h1, h2 { text-wrap: balance; }
+    p { text-wrap: pretty; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--surface); color: var(--text); padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 8px; z-index: 100; font-size: 14px; line-height: 20px; }
+    .skip-link:focus { left: 16px; }
+    .wrap-wide { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    .mock-bar { background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; line-height: 16px; color: var(--dim); padding: 8px 0; }
+    .mock-bar .wrap-wide { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .mock-links { display: flex; gap: 16px; flex-wrap: wrap; }
+    .mock-links a:hover, .mock-links a[aria-current="page"] { color: var(--text); }
+    .mock-links a[aria-current="page"] { font-weight: 600; }
+
+    header { border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 20; }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+    .logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; line-height: 24px; letter-spacing: -0.02em; }
+    .logo-mark { width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700; }
+    .nav-right { display: flex; align-items: center; gap: 20px; font-size: 14px; line-height: 20px; color: var(--muted); }
+    .nav-right a:hover { color: var(--text); }
+    .theme-btn {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .preview-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin-top: 24px; font-size: 12px; line-height: 16px; color: var(--dim);
+    }
+    .seg { display: inline-flex; gap: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+    .seg button { background: transparent; border: none; color: var(--muted); font-size: 12px; line-height: 16px; font-weight: 500; padding: 4px 12px; border-radius: 4px; cursor: pointer; }
+    .seg button.active { background: var(--bg); color: var(--text); font-weight: 600; border: 1px solid var(--border); }
+
+    .detail-head {
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; flex-wrap: wrap;
+      padding: 24px 0 32px; border-bottom: 1px solid var(--border);
+    }
+    .meta-row { display: flex; flex-wrap: wrap; gap: 12px; font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); }
+    .tag-est { color: var(--warn); }
+    .tag-rev { color: var(--info); }
+    h1 { font-size: clamp(28px, 3.6vw, 36px); line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; margin-top: 8px; }
+    .desc { font-size: 16px; line-height: 24px; color: var(--muted); max-width: 640px; margin-top: 8px; }
+    .grade-block { text-align: right; flex-shrink: 0; }
+    .grade-pill { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 700; padding: 8px 16px; border-radius: 8px; display: inline-block; }
+    .g-a { background: var(--ok-soft); color: var(--ok); }
+    .g-b { background: var(--info-soft); color: var(--info); }
+    .g-rev { background: var(--info-soft); color: var(--info); }
+    .badge-preview { margin-top: 12px; }
+
+    .layout { display: grid; grid-template-columns: 1.85fr 1fr; gap: 48px; padding: 32px 0 64px; }
+    section + section { margin-top: 40px; }
+    h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin-bottom: 16px; }
+    .verdict { font-size: 16px; line-height: 24px; color: var(--text); margin-bottom: 20px; max-width: 68ch; }
+
+    .metrics-row {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+      padding: 20px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    }
+    .m-label { font-size: 12px; line-height: 16px; color: var(--dim); }
+    .m-val { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .m-sub { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; }
+
+    .caption { font-size: 12px; line-height: 16px; color: var(--dim); margin-bottom: 12px; }
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
+    th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); }
+    td.mono { font-family: var(--mono); font-size: 12px; line-height: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .warn-text { color: var(--warn); font-size: 12px; line-height: 16px; }
+
+    .note-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 16px; font-size: 14px; line-height: 20px; color: var(--muted);
+      margin-bottom: 16px; max-width: 72ch;
+    }
+    .note-review {
+      background: var(--info-soft); border: 1px solid var(--border-strong); border-radius: 8px;
+      padding: 16px; font-size: 14px; line-height: 20px; color: var(--info);
+      margin-bottom: 16px; max-width: 72ch;
+    }
+    .note-review a { text-decoration: underline; text-underline-offset: 2px; }
+
+    .findings { list-style: none; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--surface); }
+    .finding {
+      padding: 16px; border-bottom: 1px solid var(--border);
+      display: grid; grid-template-columns: 80px 1fr; gap: 16px; align-items: baseline;
+    }
+    .finding:last-child { border-bottom: none; }
+    .sev { font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 600; }
+    .sev-info { color: var(--ok); }
+    .sev-review { color: var(--info); }
+    .finding-code { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); font-weight: 600; }
+    .finding-msg { color: var(--muted); font-size: 14px; line-height: 20px; margin-top: 4px; }
+    .finding.muted { opacity: 0.78; }
+
+    .dispute-link {
+      display: inline-block; margin-top: 16px;
+      font-size: 14px; line-height: 20px; color: var(--muted);
+      text-decoration: underline; text-underline-offset: 4px;
+    }
+    .dispute-link:hover { color: var(--text); }
+
+    aside section { padding-bottom: 24px; border-bottom: 1px solid var(--border); }
+    aside section + section { margin-top: 24px; }
+    aside section:last-child { border-bottom: none; }
+    .bar-row { margin-bottom: 16px; }
+    .bar-row:last-child { margin-bottom: 0; }
+    .bar-label { display: flex; justify-content: space-between; font-size: 14px; line-height: 20px; color: var(--muted); margin-bottom: 8px; }
+    .bar-label strong { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); font-weight: 600; }
+    progress { width: 100%; height: 8px; appearance: none; border: none; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+    progress::-webkit-progress-bar { background: var(--surface-2); border-radius: 4px; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+    progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+
+    .kv { display: flex; flex-direction: column; gap: 12px; font-size: 14px; line-height: 20px; }
+    .kv-row { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+    .kv-k { color: var(--dim); flex-shrink: 0; }
+    .kv-v { color: var(--muted); text-align: right; }
+    .kv-v a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+    .code-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px; }
+    .code-box { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); overflow-x: auto; word-break: break-all; }
+    .code-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; line-height: 16px; color: var(--dim); }
+    .btn-copy {
+      background: var(--bg); border: 1px solid var(--border-strong); color: var(--text);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 4px; cursor: pointer;
+    }
+    .btn-copy:hover { border-color: var(--accent); color: var(--accent); }
+
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; z-index: 60;
+      background: var(--text); color: var(--bg);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 12px 16px; border-radius: 8px;
+      opacity: 0; transform: translateY(8px); pointer-events: none;
+      transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0 48px; font-size: 12px; line-height: 16px; color: var(--dim); }
+    .footer-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a:hover { color: var(--text); }
+    .footer-legal { margin-top: 16px; max-width: 72ch; }
+
+    .hidden { display: none !important; }
+    @media (max-width: 820px) { .layout { grid-template-columns: 1fr; gap: 32px; } .grade-block { text-align: left; } }
+    @media (max-width: 680px) { .wrap-wide { padding: 0 16px; } .nav { height: auto; flex-wrap: wrap; padding: 12px 0; } .nav-right { gap: 12px; width: 100%; justify-content: space-between; flex-wrap: wrap; } .metrics-row { grid-template-columns: 1fr 1fr; } .finding { grid-template-columns: 1fr; gap: 8px; } .theme-btn, .btn-copy { min-height: 44px; } }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="mock-bar">
+    <div class="wrap-wide">
+      <span>Canonical mockup: Item detail</span>
+      <nav class="mock-links" aria-label="Mockup pages">
+        <a href="index.html">Home index</a>
+        <a href="item-detail.html" aria-current="page">Item detail</a>
+        <a href="legal-and-methodology.html">Legal and methodology</a>
+        <a href="status-and-waitlist.html">Status and waitlist</a>
+      </nav>
+    </div>
+  </div>
+
+  <header>
+    <div class="wrap-wide nav">
+      <a href="index.html" class="logo"><span class="logo-mark" aria-hidden="true">ai</span><span>ainfo.dev</span></a>
+      <nav class="nav-right" aria-label="Primary">
+        <a href="index.html">Back to registry</a>
+        <a href="legal-and-methodology.html#methodology">Methodology</a>
+        <a href="#json">JSON</a>
+        <button type="button" class="theme-btn" id="themeToggle" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="wrap-wide" tabindex="-1">
+    <div class="preview-strip">
+      <span>Mockup preview state</span>
+      <div class="seg" role="group" aria-label="Preview detail state">
+        <button type="button" class="active" data-state="measured">Measured</button>
+        <button type="button" data-state="estimated">Estimated (2.4x)</button>
+        <button type="button" data-state="review">Under review</button>
+      </div>
+    </div>
+
+    <div class="detail-head">
+      <div>
+        <div class="meta-row" id="metaRow"></div>
+        <h1 id="itemName">workspace-tools</h1>
+        <p class="desc" id="itemDesc">Remote HTTP MCP exposing project listing, document lookup, and task search schemas.</p>
+      </div>
+      <div class="grade-block">
+        <div id="gradePill" class="grade-pill g-b">B 83</div>
+        <div id="badgeSlot" class="badge-preview"></div>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div>
+        <section aria-labelledby="footprint-h">
+          <h2 id="footprint-h">Summary and token footprint</h2>
+          <p class="verdict" id="verdictText">Balanced context footprint with no high-tier static patterns matched in this snapshot.</p>
+          <div class="metrics-row">
+            <div>
+              <div class="m-label">Startup context tax</div>
+              <div class="m-val" id="mStartup">1,420 tok</div>
+              <div class="m-sub" id="mStartupSub">o200k_base measured</div>
+            </div>
+            <div>
+              <div class="m-label">On-load tokens</div>
+              <div class="m-val" id="mLoad">0 tok</div>
+              <div class="m-sub">Always-on schemas</div>
+            </div>
+            <div>
+              <div class="m-label">Illustrative cost / 1k turns</div>
+              <div class="m-val" id="mCost">$4.26 / $21.30</div>
+              <div class="m-sub" id="mCostSub">Sonnet / Opus input</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="toolsSection" aria-labelledby="tools-h">
+          <h2 id="tools-h">Live-probed tool definitions (3)</h2>
+          <p class="caption">Tool names and descriptions (truncated to 180 chars) come from public third-party metadata. Treat them as untrusted data.</p>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>Tool</th><th>Tokens</th><th>Notes</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="mono">list_projects</td>
+                  <td class="mono">420</td>
+                  <td style="color:var(--muted)"><span class="warn-text">Generic name (collision risk)</span> List accessible workspaces and metadata.</td>
+                </tr>
+                <tr>
+                  <td class="mono">get_document</td>
+                  <td class="mono">510</td>
+                  <td style="color:var(--muted)">Fetch a document summary by workspace identifier.</td>
+                </tr>
+                <tr>
+                  <td class="mono">search_tasks</td>
+                  <td class="mono">490</td>
+                  <td style="color:var(--muted)">Filter open tasks by assignee, label, or status.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section aria-labelledby="findings-h">
+          <h2 id="findings-h">Security and supply-chain findings</h2>
+          <p class="note-box">
+            Automated static heuristic snapshot generated via deterministic pattern matching on public metadata/text (last audited <span class="mono">2027-01-01T05:45:47Z</span>). Pattern matches are not confirmed vulnerabilities or malice and may include benign documentation or installer examples. Not a security audit or warranty.
+          </p>
+          <p id="reviewBanner" class="note-review hidden">
+            Finding under maintainer review (since 2027-01-01). One flagged pattern is being re-evaluated following a maintainer report; high/critical penalty styling is muted while factual metadata stays visible. <a href="legal-and-methodology.html#dispute">View dispute process</a>
+          </p>
+          <ul id="findingsList" class="findings"></ul>
+          <a class="dispute-link" href="legal-and-methodology.html#dispute">Flag inaccuracy or request removal</a>
+        </section>
+      </div>
+
+      <aside>
+        <section aria-labelledby="score-h">
+          <h2 id="score-h">Score breakdown</h2>
+          <div class="bar-row">
+            <div class="bar-label"><span>Context efficiency (40%)</span><strong id="sEff">85/100</strong></div>
+            <progress id="pEff" value="85" max="100" aria-label="Context efficiency score"></progress>
+          </div>
+          <div class="bar-row">
+            <div class="bar-label"><span>Security heuristic (35%)</span><strong id="sSec">89/100</strong></div>
+            <progress id="pSec" value="89" max="100" aria-label="Security heuristic score"></progress>
+          </div>
+          <div class="bar-row">
+            <div class="bar-label"><span>Agent ergonomics (25%)</span><strong id="sErg">80/100</strong></div>
+            <progress id="pErg" value="80" max="100" aria-label="Agent ergonomics score"></progress>
+          </div>
+          <a href="legal-and-methodology.html#methodology" style="display:inline-block;margin-top:8px;font-size:12px;line-height:16px;color:var(--dim);text-decoration:underline;text-underline-offset:2px;">Read scoring formula</a>
+        </section>
+
+        <section aria-labelledby="src-h">
+          <h2 id="src-h">Source and install</h2>
+          <div class="code-panel">
+            <div class="code-box" id="installBox">https://mcp.example.io/v1</div>
+            <div class="code-actions">
+              <span>Remote endpoint</span>
+              <button type="button" class="btn-copy" data-copy-target="installBox" data-toast="Endpoint URL copied">Copy endpoint URL</button>
+            </div>
+          </div>
+          <div class="kv" style="margin-top:20px;">
+            <div class="kv-row"><span class="kv-k">License</span><span class="kv-v">Not declared in frontmatter (<a href="#upstream" target="_blank" rel="noopener noreferrer">see upstream repo</a>)</span></div>
+            <div class="kv-row"><span class="kv-k">Snapshot</span><span class="kv-v" style="font-family:var(--mono);font-size:12px;line-height:16px;">2027-01-01</span></div>
+            <div class="kv-row"><span class="kv-k">Source</span><span class="kv-v"><a href="#upstream" target="_blank" rel="noopener noreferrer">View repository</a></span></div>
+          </div>
+        </section>
+
+        <section aria-labelledby="badge-h">
+          <h2 id="badge-h">README badge</h2>
+          <div class="code-panel">
+            <div class="code-box" id="badgeMd">[![ainfo.dev](https://ainfo.dev/badge/mcp-example-workspace.svg)](https://ainfo.dev/item/mcp-example-workspace)</div>
+            <div class="code-actions">
+              <span>30 min cache</span>
+              <button type="button" class="btn-copy" data-copy-target="badgeMd" data-toast="Badge markdown copied">Copy badge markdown</button>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <p style="font-size:14px;line-height:20px;color:var(--dim);">
+            Want PR token-budget checks for your team?<br />
+            <a href="index.html#waitlist" style="color:var(--accent);text-decoration:underline;text-underline-offset:2px;">Join Pro waitlist</a>
+          </p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <footer>
+    <div class="wrap-wide">
+      <div class="footer-top">
+        <span><strong>ainfo.dev</strong> GCS snapshot 2027-01-01</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="legal-and-methodology.html#methodology">Methodology</a>
+          <a href="legal-and-methodology.html#dispute">Dispute / Opt-Out</a>
+          <a href="legal-and-methodology.html#privacy">Privacy Policy</a>
+          <a href="legal-and-methodology.html#terms">Terms &amp; Disclaimers</a>
+          <a href="#api">REST API</a>
+          <a href="#llms">llms.txt</a>
+          <a href="#sitemap">Sitemap</a>
+        </nav>
+      </div>
+      <p class="footer-legal">
+        All product names, logos, and trademarks are property of their respective owners. ainfo.dev is an independent project and is not affiliated with or endorsed by any listed vendor or registry. Grades are point-in-time automated static heuristics, not security audits or endorsements.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    function isDarkNow() {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr) return attr === 'dark';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    function syncThemeBtn() {
+      const dark = isDarkNow();
+      const b = document.getElementById('themeToggle');
+      b.textContent = dark ? 'Light mode' : 'Dark mode';
+      b.setAttribute('aria-pressed', String(dark));
+    }
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      const next = isDarkNow() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('ainfo-theme', next); } catch (e) {}
+      syncThemeBtn();
+    });
+
+    function renderBadgeSvg(tokLabel, gradeLabel, color) {
+      const left = 'ainfo.dev';
+      const right = tokLabel + '  ' + gradeLabel;
+      const leftW = 68;
+      const rightW = Math.max(112, Math.round(right.length * 6.8 + 20));
+      const totalW = leftW + rightW;
+      return '<svg xmlns="http://www.w3.org/2000/svg" width="' + totalW + '" height="20" role="img" aria-label="' + left + ': ' + tokLabel + ', ' + gradeLabel + '">' +
+        '<clipPath id="r"><rect width="' + totalW + '" height="20" rx="4" fill="#fff"/></clipPath>' +
+        '<g clip-path="url(#r)"><rect width="' + leftW + '" height="20" fill="#1E293B"/><rect x="' + leftW + '" width="' + rightW + '" height="20" fill="' + color + '"/></g>' +
+        '<g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">' +
+        '<text x="' + (leftW / 2) + '" y="14">' + left + '</text>' +
+        '<text x="' + (leftW + rightW / 2) + '" y="14">' + right + '</text></g></svg>';
+    }
+
+    const STATES = {
+      measured: {
+        name: 'workspace-tools',
+        meta: '<span>mcp</span><span>io.example</span><span>remote-http</span><span>Measured</span>',
+        desc: 'Remote HTTP MCP exposing project listing, document lookup, and task search schemas.',
+        gradeText: 'B 83', gradeCls: 'g-b',
+        badge: ['1,420 tok', 'Grade B', '#1D4ED8'],
+        verdict: 'Balanced context footprint with no high-tier static patterns matched in this snapshot.',
+        startup: '1,420 tok', startupSub: 'o200k_base live-mcp-probe',
+        cost: '$4.26 / $21.30', costSub: 'Sonnet / Opus input',
+        showTools: true, review: false,
+        scores: [85, 89, 80],
+        findings: [
+          { cls: 'sev-info', sev: 'Info', code: 'REMOTE_HTTPS_TRANSPORT', msg: 'Uses hosted HTTPS transport without local npm or Python process execution.', muted: false },
+        ],
+        md: '[![ainfo.dev](https://ainfo.dev/badge/mcp-example-workspace.svg)](https://ainfo.dev/item/mcp-example-workspace)',
+      },
+      estimated: {
+        name: 'remote-crm',
+        meta: '<span>mcp</span><span>com.example.crm</span><span>remote-http</span><span class="tag-est">Estimated (2.4x metadata)</span>',
+        desc: 'Hosted CRM lookup server. Remote endpoint required authentication during crawl; startup token count is estimated from public registry metadata.',
+        gradeText: 'A 88', gradeCls: 'g-a',
+        badge: ['~1,080 tok (est.)', 'Grade A', '#047857'],
+        verdict: 'Estimated startup footprint is moderate with no flagged static patterns in available registry text.',
+        startup: '~1,080 tok (est.)', startupSub: '2.4x registry-metadata heuristic',
+        cost: '~$3.24 / ~$16.20', costSub: 'Based on estimated tokens',
+        showTools: false, review: false,
+        scores: [94, 88, 79],
+        findings: [
+          { cls: 'sev-info', sev: 'Info', code: 'REMOTE_HTTPS_TRANSPORT', msg: 'Uses hosted HTTPS transport without local npm or Python process execution.', muted: false },
+        ],
+        md: '[![ainfo.dev](https://ainfo.dev/badge/mcp-example-remote-crm.svg)](https://ainfo.dev/item/mcp-example-remote-crm)',
+      },
+      review: {
+        name: 'data-sync',
+        meta: '<span>mcp</span><span>com.example.data</span><span>remote-http</span><span>Measured</span><span class="tag-rev">Under review</span>',
+        desc: 'Multi-tool warehouse sync server. One static pattern flag is currently under maintainer review; factual metadata stays visible.',
+        gradeText: 'C 68', gradeCls: 'g-rev',
+        badge: ['8,450 tok', 'Grade C', '#B45309'],
+        verdict: 'High startup token footprint (8,450 tokens per turn). Consider selective or lazy loading.',
+        startup: '8,450 tok', startupSub: 'o200k_base live-mcp-probe',
+        cost: '$25.35 / $126.75', costSub: 'Sonnet / Opus input',
+        showTools: true, review: true,
+        scores: [38, 71, 68],
+        findings: [
+          { cls: 'sev-review', sev: 'Review', code: 'PIPE_TO_SHELL', msg: 'Flagged pattern matched inside setup documentation. High/critical penalty styling is muted while under maintainer review (since 2027-01-01).', muted: true },
+          { cls: 'sev-info', sev: 'Info', code: 'REMOTE_HTTPS_TRANSPORT', msg: 'Uses hosted HTTPS transport without local npm or Python process execution.', muted: false },
+        ],
+        md: '[![ainfo.dev](https://ainfo.dev/badge/mcp-example-data-sync.svg)](https://ainfo.dev/item/mcp-example-data-sync)',
+      },
+    };
+
+    function applyState(key) {
+      const s = STATES[key];
+      document.getElementById('itemName').textContent = s.name;
+      document.getElementById('metaRow').innerHTML = s.meta;
+      document.getElementById('itemDesc').textContent = s.desc;
+      const gp = document.getElementById('gradePill');
+      gp.className = 'grade-pill ' + s.gradeCls;
+      gp.textContent = s.gradeText;
+      document.getElementById('badgeSlot').innerHTML = renderBadgeSvg(s.badge[0], s.badge[1], s.badge[2]);
+      document.getElementById('verdictText').textContent = s.verdict;
+      document.getElementById('mStartup').textContent = s.startup;
+      document.getElementById('mStartupSub').textContent = s.startupSub;
+      document.getElementById('mCost').textContent = s.cost;
+      document.getElementById('mCostSub').textContent = s.costSub;
+      document.getElementById('toolsSection').classList.toggle('hidden', !s.showTools);
+      document.getElementById('reviewBanner').classList.toggle('hidden', !s.review);
+      document.getElementById('badgeMd').textContent = s.md;
+
+      const [e, sec, erg] = s.scores;
+      document.getElementById('sEff').textContent = e + '/100'; document.getElementById('pEff').value = e;
+      document.getElementById('sSec').textContent = sec + '/100'; document.getElementById('pSec').value = sec;
+      document.getElementById('sErg').textContent = erg + '/100'; document.getElementById('pErg').value = erg;
+
+      document.getElementById('findingsList').innerHTML = s.findings.map((f) =>
+        '<li class="finding ' + (f.muted ? 'muted' : '') + '">' +
+        '<span class="sev ' + f.cls + '">' + f.sev + '</span>' +
+        '<div><div class="finding-code">' + f.code + '</div><div class="finding-msg">' + f.msg + '</div></div></li>'
+      ).join('');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.classList.add('show');
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    document.querySelectorAll('[data-state]').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('[data-state]').forEach((x) => x.classList.toggle('active', x === b));
+        applyState(b.dataset.state);
+      });
+    });
+
+    document.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-copy-target]');
+      if (!btn) return;
+      const el = document.getElementById(btn.dataset.copyTarget);
+      if (!el) return;
+      try {
+        if (!navigator.clipboard) throw new Error('blocked');
+        await navigator.clipboard.writeText(el.textContent);
+        showToast(btn.dataset.toast || 'Copied');
+      } catch {
+        const r = document.createRange(); r.selectNodeContents(el);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        showToast('Clipboard blocked. Text selected; press Ctrl+C or Cmd+C.');
+      }
+    });
+
+    syncThemeBtn();
+    applyState('measured');
+  </script>
+</body>
+</html>

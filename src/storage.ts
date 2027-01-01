@@ -156,13 +156,85 @@ export function buildSqliteSnapshot(items: ExtensionRecord[], sqlitePath: string
   db.close();
 }
 
+function readPreviousTotal(latestManifestPath: string): number {
+  let rawText: string;
+  try {
+    rawText = fs.readFileSync(latestManifestPath, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 0;
+    throw err;
+  }
+  const raw = JSON.parse(rawText) as Partial<CatalogManifest>;
+  return typeof raw.totalItems === 'number' && Number.isFinite(raw.totalItems) ? raw.totalItems : 0;
+}
+
+function isNotFoundError(err: unknown): boolean {
+  const e = err as { code?: unknown; status?: unknown } | null;
+  return e?.code === 404 || e?.status === 404 || e?.code === 'ENOENT';
+}
+
+function writeAtomicFile(destPath: string, data: Buffer | string): void {
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, data);
+  fs.renameSync(tmpPath, destPath);
+}
+
+function copyAtomicFile(srcPath: string, destPath: string): void {
+  const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
+  fs.copyFileSync(srcPath, tmpPath);
+  fs.renameSync(tmpPath, destPath);
+}
+
 export async function publishSnapshot(
   items: ExtensionRecord[],
-  options: { localDir: string; gcsBucket?: string },
+  options: {
+    localDir: string;
+    gcsBucket?: string;
+    minItems?: number;
+    forcePublish?: boolean;
+  },
 ): Promise<CatalogManifest> {
+  const minItems =
+    options.minItems ??
+    (Number.isFinite(Number(process.env.MIN_SNAPSHOT_ITEMS)) && process.env.MIN_SNAPSHOT_ITEMS
+      ? Number(process.env.MIN_SNAPSHOT_ITEMS)
+      : 50);
+  const forcePublish = options.forcePublish === true || process.env.FORCE_PUBLISH === 'true';
+
+  const latestDir = path.join(options.localDir, 'latest');
+  const latestManifestPath = path.join(latestDir, 'latest.json');
+
+  if (!forcePublish && items.length < minItems) {
+    throw new Error(
+      `Shrink guard aborted publish: candidate snapshot has ${items.length} items, below minimum threshold ${minItems}.`,
+    );
+  }
+
+  let prevTotal = readPreviousTotal(latestManifestPath);
+  let storageClient: Storage | null = null;
+  if (options.gcsBucket) {
+    storageClient = new Storage();
+    try {
+      const [rawGcsManifest] = await storageClient.bucket(options.gcsBucket).file('latest.json').download();
+      const gcsManifest = JSON.parse(rawGcsManifest.toString('utf8')) as Partial<CatalogManifest>;
+      if (typeof gcsManifest.totalItems === 'number' && Number.isFinite(gcsManifest.totalItems)) {
+        prevTotal = Math.max(prevTotal, gcsManifest.totalItems);
+      }
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  if (!forcePublish && prevTotal > 0 && items.length < prevTotal * 0.5) {
+    throw new Error(
+      `Shrink guard aborted publish: candidate snapshot has ${items.length} items, more than 50% drop from previous ${prevTotal} items.`,
+    );
+  }
+
   const version = new Date().toISOString().replace(/[:.]/g, '-');
   const releaseDir = path.join(options.localDir, 'releases', version);
-  const latestDir = path.join(options.localDir, 'latest');
   fs.mkdirSync(releaseDir, { recursive: true });
   fs.mkdirSync(latestDir, { recursive: true });
 
@@ -182,15 +254,14 @@ export async function publishSnapshot(
     stats: computeCatalogStats(items),
   };
 
-  // Update local latest snapshot atomically
-  fs.copyFileSync(sqliteFile, path.join(latestDir, 'catalog.sqlite'));
-  fs.copyFileSync(jsonGzFile, path.join(latestDir, 'catalog.json.gz'));
-  fs.writeFileSync(path.join(latestDir, 'latest.json'), JSON.stringify(manifest, null, 2));
+  // Update local latest snapshot atomically via temp file + rename
+  copyAtomicFile(sqliteFile, path.join(latestDir, 'catalog.sqlite'));
+  copyAtomicFile(jsonGzFile, path.join(latestDir, 'catalog.json.gz'));
+  writeAtomicFile(latestManifestPath, JSON.stringify(manifest, null, 2));
 
-  // Publish immutable versioned snapshot to Google Cloud Storage (Colossus) if configured
-  if (options.gcsBucket) {
-    const storage = new Storage();
-    const bucket = storage.bucket(options.gcsBucket);
+  // Publish immutable versioned snapshot to Google Cloud Storage if configured
+  if (options.gcsBucket && storageClient) {
+    const bucket = storageClient.bucket(options.gcsBucket);
 
     await Promise.all([
       bucket.upload(sqliteFile, {

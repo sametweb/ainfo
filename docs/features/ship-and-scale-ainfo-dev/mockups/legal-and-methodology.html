@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Methodology and legal pages | ainfo.dev</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ainfo-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8FAFC;
+      --surface-2: #F1F5F9;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --text: #0F172A;
+      --muted: #475569;
+      --dim: #58677E;
+      --accent: #2563EB;
+      --accent-ink: #FFFFFF;
+      --accent-soft: rgba(37, 99, 235, 0.08);
+      --ok: #047857;
+      --warn: #B45309;
+      --info: #1D4ED8;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0F172A;
+        --surface: #1E293B;
+        --surface-2: #273449;
+        --border: #334155;
+        --border-strong: #475569;
+        --text: #F8FAFC;
+        --muted: #CBD5E1;
+        --dim: #94A3B8;
+        --accent: #60A5FA;
+        --accent-ink: #0F172A;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --ok: #34D399;
+        --warn: #FBBF24;
+        --info: #7DD3FC;
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0F172A;
+      --surface: #1E293B;
+      --surface-2: #273449;
+      --border: #334155;
+      --border-strong: #475569;
+      --text: #F8FAFC;
+      --muted: #CBD5E1;
+      --dim: #94A3B8;
+      --accent: #60A5FA;
+      --accent-ink: #0F172A;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --ok: #34D399;
+      --warn: #FBBF24;
+      --info: #7DD3FC;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 16px; line-height: 24px;
+      min-height: 100vh; -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; text-underline-offset: 4px; }
+    button { font-family: inherit; font-size: inherit; color: inherit; }
+    h1, h2, h3 { text-wrap: balance; }
+    p { text-wrap: pretty; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--surface); color: var(--text); padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 8px; z-index: 100; font-size: 14px; line-height: 20px; }
+    .skip-link:focus { left: 16px; }
+    .wrap-wide { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+    .prose-wrap { max-width: 72ch; margin: 0 auto; padding: 32px 24px 64px; }
+
+    .mock-bar { background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; line-height: 16px; color: var(--dim); padding: 8px 0; }
+    .mock-bar .wrap-wide { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .mock-links { display: flex; gap: 16px; flex-wrap: wrap; }
+    .mock-links a { color: var(--dim); }
+    .mock-links a:hover, .mock-links a[aria-current="page"] { color: var(--text); text-decoration: none; }
+    .mock-links a[aria-current="page"] { font-weight: 600; }
+
+    header { border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 20; }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+    .logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; line-height: 24px; letter-spacing: -0.02em; color: var(--text); }
+    .logo:hover { text-decoration: none; }
+    .logo-mark { width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700; }
+    .nav-right { display: flex; align-items: center; gap: 20px; font-size: 14px; line-height: 20px; }
+    .nav-right a { color: var(--muted); }
+    .nav-right a:hover { color: var(--text); text-decoration: none; }
+    .theme-btn {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+    .theme-btn:hover { border-color: var(--border-strong); }
+
+    .doc-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--border); margin-bottom: 32px; overflow-x: auto; }
+    .doc-tab {
+      background: transparent; border: none; border-bottom: 2px solid transparent;
+      color: var(--dim); font-size: 14px; line-height: 20px; font-weight: 500;
+      padding: 12px 0; cursor: pointer; white-space: nowrap;
+    }
+    .doc-tab:hover { color: var(--text); }
+    .doc-tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+    .sub-label { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); margin-bottom: 12px; }
+    h1 { font-size: clamp(28px, 3.6vw, 36px); line-height: 1.12; font-weight: 700; letter-spacing: -0.025em; color: var(--text); }
+    .lead { font-size: 16px; line-height: 24px; color: var(--muted); margin-top: 12px; }
+    h2 { font-size: 20px; line-height: 28px; font-weight: 600; letter-spacing: -0.015em; margin: 40px 0 12px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--text); }
+    p { font-size: 16px; line-height: 24px; color: var(--muted); margin-bottom: 12px; }
+    p strong { color: var(--text); font-weight: 600; }
+    code { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); background: var(--surface); border: 1px solid var(--border); padding: 0 4px; border-radius: 4px; }
+
+    .note-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 16px; margin: 24px 0; font-size: 14px; line-height: 20px; color: var(--muted);
+    }
+
+    .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0 24px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
+    th, td { text-align: left; padding: 12px 16px 12px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--dim); white-space: nowrap; }
+    td { color: var(--muted); }
+    td.mono { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--text); white-space: nowrap; }
+
+    .sla-row {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px;
+      padding: 20px 0; margin: 24px 0 32px;
+      border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+    }
+    .sla-num { font-family: var(--mono); font-size: 20px; line-height: 28px; font-weight: 600; color: var(--text); }
+    .sla-lbl { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; }
+
+    .action-list { list-style: none; margin-top: 16px; }
+    .action-item { padding: 20px 0; border-bottom: 1px solid var(--border); }
+    .action-item h3 { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
+    .action-item p { font-size: 14px; line-height: 20px; margin-bottom: 12px; }
+    .btn-outline {
+      display: inline-flex; align-items: center; background: var(--surface); border: 1px solid var(--border-strong);
+      color: var(--text); font-size: 14px; line-height: 20px; font-weight: 500;
+      padding: 8px 16px; border-radius: 8px;
+    }
+    .btn-outline:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+
+    .panel-view { display: none; }
+    .panel-view.active { display: block; }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0 48px; font-size: 12px; line-height: 16px; color: var(--dim); }
+    .footer-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a { color: var(--dim); }
+    .footer-links a:hover { color: var(--text); text-decoration: none; }
+    .footer-legal { margin-top: 16px; max-width: 72ch; }
+
+    @media (max-width: 680px) { .wrap-wide, .prose-wrap { padding-left: 16px; padding-right: 16px; } .nav { height: auto; flex-wrap: wrap; padding: 12px 0; } .nav-right { gap: 12px; width: 100%; justify-content: space-between; flex-wrap: wrap; } .sla-row { grid-template-columns: 1fr; gap: 16px; } .theme-btn, .btn-outline { min-height: 44px; } }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="mock-bar">
+    <div class="wrap-wide">
+      <span>Canonical mockup: Legal and methodology</span>
+      <nav class="mock-links" aria-label="Mockup pages">
+        <a href="index.html">Home index</a>
+        <a href="item-detail.html">Item detail</a>
+        <a href="legal-and-methodology.html" aria-current="page">Legal and methodology</a>
+        <a href="status-and-waitlist.html">Status and waitlist</a>
+      </nav>
+    </div>
+  </div>
+
+  <header>
+    <div class="wrap-wide nav">
+      <a href="index.html" class="logo"><span class="logo-mark" aria-hidden="true">ai</span><span>ainfo.dev</span></a>
+      <nav class="nav-right" aria-label="Primary">
+        <a href="index.html">Back to registry</a>
+        <a href="index.html#waitlist">Waitlist</a>
+        <button type="button" class="theme-btn" id="themeToggle" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="prose-wrap" tabindex="-1">
+    <div class="doc-tabs" role="tablist" aria-label="Legal and methodology pages">
+      <button type="button" class="doc-tab active" role="tab" data-tab="methodology" aria-selected="true">/methodology</button>
+      <button type="button" class="doc-tab" role="tab" data-tab="dispute" aria-selected="false">/dispute</button>
+      <button type="button" class="doc-tab" role="tab" data-tab="privacy" aria-selected="false">/privacy</button>
+      <button type="button" class="doc-tab" role="tab" data-tab="terms" aria-selected="false">/terms</button>
+    </div>
+
+    <article id="tab-methodology" class="panel-view active" role="tabpanel">
+      <div class="sub-label">Deterministic rules, o200k_base tokenizer, no LLM or ML inference</div>
+      <h1>Scoring and static heuristic methodology</h1>
+      <p class="lead">How ainfo.dev measures startup context tax, labels measured versus estimated values, and runs static pattern checks.</p>
+
+      <div class="note-box">
+        ainfo.dev uses deterministic tokenization and static regular-expression rules on public metadata and text. <strong>No LLM or machine-learning inference is used.</strong> Scores are point-in-time automated heuristics rather than a penetration test, code audit, or safety guarantee.
+      </div>
+
+      <h2>Composite formula and grade cutoffs</h2>
+      <p>Overall score combines <strong>Context efficiency (40%)</strong>, <strong>Security heuristic (35%)</strong>, and <strong>Agent ergonomics (25%)</strong>. Any uncontested critical-tier static match caps the overall score at <code>45</code> (Grade <code>F</code>).</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Grade</th><th>Score range</th><th>Illustrative notes</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">A+</td><td>93 to 100</td><td>Sonnet-class rate: $3 / 1M input tokens</td></tr>
+            <tr><td class="mono">A</td><td>85 to 92</td><td>Opus-class rate: $15 / 1M input tokens</td></tr>
+            <tr><td class="mono">B</td><td>75 to 84</td><td>Tokenizer: <code>o200k_base</code> (js-tiktoken)</td></tr>
+            <tr><td class="mono">C</td><td>65 to 74</td><td>Non-OpenAI tokenizers vary modestly</td></tr>
+            <tr><td class="mono">D</td><td>50 to 64</td><td>High token footprint or transport penalties</td></tr>
+            <tr><td class="mono">F</td><td>Below 50</td><td>Uncontested critical rule or severe tax</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Measured versus estimated</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Label</th><th>Method</th><th>How it is computed</th></tr></thead>
+          <tbody>
+            <tr><td style="color:var(--ok);font-weight:600">Measured</td><td class="mono">live-mcp-probe</td><td>Read-only JSON-RPC <code>initialize</code> and <code>tools/list</code> (SSRF-guarded, no auth).</td></tr>
+            <tr><td style="color:var(--ok);font-weight:600">Measured</td><td class="mono">static-skill-md</td><td>Public frontmatter and markdown body fetched via GitHub API.</td></tr>
+            <tr><td style="color:var(--info);font-weight:600">Self-measured</td><td class="mono">self-measured</td><td>Shared <code>MCP_TOOLS</code> JSON tokenized directly (<code>304 tok</code>, no score floor).</td></tr>
+            <tr><td style="color:var(--warn);font-weight:600">Estimated</td><td class="mono">registry-metadata</td><td>Unreachable or auth-gated MCP: <code>max(450, round(metaTokens * 2.4))</code>. Shown as <code>~N tok (est.)</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Static pattern rules (base 88)</h2>
+      <p>Benign documentation, security guides, or CLI installer commands can trigger pattern matches. Leading UTF-8 BOM (<code>\uFEFF</code>) is informational only with zero penalty.</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Rule code</th><th>Severity</th><th>Penalty</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">PROMPT_INJECTION_OVERRIDE</td><td>critical</td><td class="mono">-45</td></tr>
+            <tr><td class="mono">HIDDEN_UNICODE_CHARS</td><td>critical</td><td class="mono">-40</td></tr>
+            <tr><td class="mono">PIPE_TO_SHELL</td><td>high</td><td class="mono">-25</td></tr>
+            <tr><td class="mono">SENSITIVE_CREDENTIAL_PATH</td><td>high</td><td class="mono">-25</td></tr>
+            <tr><td class="mono">DESTRUCTIVE_RM_RF</td><td>high</td><td class="mono">-20</td></tr>
+            <tr><td class="mono">OBFUSCATED_BASE64_EXEC</td><td>medium</td><td class="mono">-12</td></tr>
+            <tr><td class="mono">TLS_OR_HOOK_BYPASS</td><td>medium</td><td class="mono">-10</td></tr>
+            <tr><td class="mono">UTF8_BOM_PRESENT</td><td>info</td><td class="mono">0</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Curated official repos and self-audit</h2>
+      <p>The <code>CURATED_OFFICIAL_REPO</code> signal (<code>+10</code>) applies only to exact canonical GitHub repositories (<code>anthropics/skills</code>, <code>vercel-labs/agent-skills</code>, <code>cloudflare/skills</code>, <code>expo/skills</code>, <code>google/skills</code>, <code>supabase/agent-skills</code>, <code>stripe/ai</code>, <code>angular/skills</code>, <code>firebase/agent-skills</code>) or exact verified reverse-DNS suffixes. Identity is not independently certified.</p>
+      <p><code>mcp-ainfo-dev</code> is scored using the exact same formula with no hardcoded floor. <a href="item-detail.html">Open sample detail page</a></p>
+      <p><a href="#dispute" data-jump="dispute">Dispute a finding, request a re-scan, or opt out</a></p>
+    </article>
+
+    <article id="tab-dispute" class="panel-view" role="tabpanel">
+      <div class="sub-label">Maintainer support and published target SLAs</div>
+      <h1>Dispute, re-scan, and opt-out</h1>
+      <p class="lead">Extension authors and maintainers can request a fresh crawl, contest a static heuristic finding, or opt out of indexing.</p>
+
+      <div class="sla-row">
+        <div><div class="sla-num">2 business days</div><div class="sla-lbl">Initial acknowledgment</div></div>
+        <div><div class="sla-num">5 business days</div><div class="sla-lbl">Re-scan, review, or opt-out</div></div>
+        <div><div class="sla-num">24 to 48 hours</div><div class="sla-lbl">Emergency suppression on verified notice</div></div>
+      </div>
+
+      <ul class="action-list">
+        <li class="action-item">
+          <h3>Request a re-scan</h3>
+          <p>Updated your tool schemas, fixed an endpoint, or removed a flagged example? Request a fresh crawl for the next snapshot.</p>
+          <a class="btn-outline" href="#github-rescan">Open re-scan issue on GitHub</a>
+        </li>
+        <li class="action-item">
+          <h3>Contest a finding or false positive</h3>
+          <p>If a static regex matched benign documentation or installer instructions, we mark the item <code>under-review</code> and mute disputed high/critical penalty styling while reviewing.</p>
+          <a class="btn-outline" href="#github-contest">Contest finding on GitHub</a>
+        </li>
+        <li class="action-item">
+          <h3>Opt out, delisting, or DMCA</h3>
+          <p>Opted-out entries are excluded from search, badges, <code>/mcp</code>, and <code>sitemap.xml</code>. Direct URLs return <code>410 Gone</code> ("Removed at maintainer request") with zero requester PII.</p>
+          <a class="btn-outline" href="#github-optout">Request opt-out on GitHub</a>
+        </li>
+      </ul>
+
+      <h2>Private email channel</h2>
+      <p>For confidential security reports or DMCA 512 notices that should not appear in a public GitHub issue, use the operator email configured at launch (<code>CONTACT_EMAIL</code>). Include the extension slug, snapshot version, upstream URL, and brief factual context.</p>
+    </article>
+
+    <article id="tab-privacy" class="panel-view" role="tabpanel">
+      <div class="sub-label">GDPR Art. 13 and CCPA/CPRA Notice, zero tracking cookies</div>
+      <h1>Privacy Policy</h1>
+      <p class="lead">Zero analytics cookies, zero ad trackers, and zero data sold or shared for cross-context behavioral advertising.</p>
+
+      <h2>Rate limiting (volatile memory only)</h2>
+      <p>To protect the free API from abuse (GDPR Art. 6(1)(f)), client IPs are hashed with a <strong>daily-rotating HMAC-SHA256 secret stored only in volatile RAM</strong> and evicted within <code>24 hours</code>. Raw IPs and hashed keys are never written to disk or application logs.</p>
+
+      <h2>Optional waitlist (Double Opt-In)</h2>
+      <p>If you choose to join the Pro / CI GitHub Action waitlist (GDPR Art. 6(1)(a)), we store only your email address, optional use case, consent timestamp/snapshot, and SHA-256-hashed verification tokens in a separate private store, never inside the public catalog snapshot.</p>
+      <p>We do <strong>not</strong> sell or share your personal information for cross-context behavioral advertising.</p>
+
+      <h2>Retention schedule</h2>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Data category</th><th>Retention TTL</th><th>Location</th></tr></thead>
+          <tbody>
+            <tr><td>Rate-limit HMAC keys</td><td class="mono">24 hours or less</td><td>Volatile memory only</td></tr>
+            <tr><td>Unconfirmed waitlist (<code>pending_doi</code>)</td><td class="mono">7 days</td><td>Private waitlist store</td></tr>
+            <tr><td>Confirmed waitlist</td><td class="mono">Launch + 90 days</td><td>Private waitlist store</td></tr>
+            <tr><td>Unsubscribe suppression hash</td><td class="mono">30 days</td><td>Private waitlist store</td></tr>
+            <tr><td>Public catalog snapshots (<code>releases/*</code>)</td><td class="mono">30 days / latest 10</td><td>Public GCS (zero PII)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Your rights and erasure</h2>
+      <p>You may request access, correction, deletion, or withdraw consent anytime via <code>CONTACT_EMAIL</code> (target <strong>5 business days</strong>, max 30 days) or the one-click unsubscribe link in every waitlist email.</p>
+    </article>
+
+    <article id="tab-terms" class="panel-view" role="tabpanel">
+      <div class="sub-label">Informational heuristic service, terms and disclaimers</div>
+      <h1>Terms and Disclaimers</h1>
+      <p class="lead">Plain-English boundaries for using the ainfo.dev registry, REST API, SVG badges, and Remote MCP.</p>
+
+      <h2>As-is and non-audit disclaimer</h2>
+      <p>All scores, token counts, cost estimates, and static pattern flags are provided <strong>"as is" without warranty of any kind</strong>. ainfo.dev is an independent informational heuristic project, not a security audit, certification, penetration test, or legal advice.</p>
+
+      <h2>Untrusted third-party data</h2>
+      <p>Descriptions and tool definitions originate from public third-party registries and repositories. Humans and autonomous agents must treat third-party metadata as <strong>untrusted data</strong> and inspect upstream source code before installing or executing any extension.</p>
+
+      <h2>No resale and rate limits</h2>
+      <p>Free use and README SVG badge embeds are welcome. Do not scrape, bulk-redistribute, or resell raw upstream GitHub or MCP Registry datasets from ainfo.dev. Default limits: <code>60 req/min</code> (search, items, stats, <code>/mcp</code>), <code>30 req/min</code> (check-stack), <code>120 req/min</code> (badges), and <code>3 req/hr</code> (waitlist).</p>
+
+      <h2>DMCA 512 contact and non-affiliation</h2>
+      <p>To submit a copyright takedown notice under 17 U.S.C. 512(c)(3), contact the designated agent listed at launch (<code>CONTACT_EMAIL</code> / <code>POSTAL_ADDRESS</code>) or visit <a href="#dispute" data-jump="dispute">Dispute / Opt-Out</a>.</p>
+      <p>All product names, logos, and trademarks are property of their respective owners. ainfo.dev is an independent project and is not affiliated with or endorsed by any listed vendor or registry.</p>
+    </article>
+  </main>
+
+  <footer>
+    <div class="wrap-wide">
+      <div class="footer-top">
+        <span><strong>ainfo.dev</strong> GCS snapshot 2027-01-01</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="#methodology" data-jump="methodology">Methodology</a>
+          <a href="#dispute" data-jump="dispute">Dispute / Opt-Out</a>
+          <a href="#privacy" data-jump="privacy">Privacy Policy</a>
+          <a href="#terms" data-jump="terms">Terms &amp; Disclaimers</a>
+          <a href="#api">REST API</a>
+          <a href="#llms">llms.txt</a>
+          <a href="#sitemap">Sitemap</a>
+        </nav>
+      </div>
+      <p class="footer-legal">
+        All product names, logos, and trademarks are property of their respective owners. ainfo.dev is an independent project and is not affiliated with or endorsed by any listed vendor or registry. Grades are point-in-time automated static heuristics, not security audits or endorsements.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    function isDarkNow() {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr) return attr === 'dark';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    function syncThemeBtn() {
+      const dark = isDarkNow();
+      const b = document.getElementById('themeToggle');
+      b.textContent = dark ? 'Light mode' : 'Dark mode';
+      b.setAttribute('aria-pressed', String(dark));
+    }
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      const next = isDarkNow() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('ainfo-theme', next); } catch (e) {}
+      syncThemeBtn();
+    });
+
+    function showTab(name) {
+      const valid = ['methodology', 'dispute', 'privacy', 'terms'];
+      const key = valid.includes(name) ? name : 'methodology';
+      document.querySelectorAll('.doc-tab').forEach((t) => {
+        const act = t.dataset.tab === key;
+        t.classList.toggle('active', act);
+        t.setAttribute('aria-selected', String(act));
+      });
+      document.querySelectorAll('.panel-view').forEach((p) => {
+        p.classList.toggle('active', p.id === 'tab-' + key);
+      });
+    }
+    document.querySelectorAll('.doc-tab').forEach((t) => {
+      t.addEventListener('click', () => { showTab(t.dataset.tab); history.replaceState(null, '', '#' + t.dataset.tab); });
+    });
+    document.addEventListener('click', (e) => {
+      const j = e.target.closest('[data-jump]');
+      if (!j) return;
+      e.preventDefault();
+      showTab(j.dataset.jump);
+      history.replaceState(null, '', '#' + j.dataset.jump);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    syncThemeBtn();
+    if (location.hash) showTab(location.hash.slice(1));
+  </script>
+</body>
+</html>

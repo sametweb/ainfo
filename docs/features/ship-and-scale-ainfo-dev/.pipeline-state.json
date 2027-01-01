@@ -1,0 +1,15 @@
+{
+  "feature": "ship-and-scale-ainfo-dev",
+  "track": "full-org",
+  "status": "complete",
+  "selectedUxDirection": "direction-a-daylight-utility",
+  "vpApprovedForSwe": true,
+  "vpApprovedAt": "2027-01-01T07:45:00.000Z",
+  "billingLinked": false,
+  "phaseBReady": true,
+  "qaCriticVerdict": "PASS",
+  "gate1PassedAt": "2027-01-01T06:06:00.000Z",
+  "gate2PassedAt": "2027-01-01T07:44:00.000Z",
+  "gate3PassedAt": "2027-01-01T08:00:00.000Z",
+  "updatedAt": "2027-01-01T08:00:00.000Z"
+}

@@ -1,54 +1,66 @@
 import type { ExtensionRecord, Grade } from '../types.js';
 
+const LEFT_LABEL = 'ainfo.dev';
+const LEFT_FILL = '#1E293B';
+const NEUTRAL_FILL = '#475569';
+
 function gradeColor(grade: Grade): string {
   switch (grade) {
     case 'A+':
     case 'A':
-      return '#10B981';
+      return '#047857';
     case 'B':
-      return '#3B82F6';
+      return '#1D4ED8';
     case 'C':
-      return '#F59E0B';
+      return '#B45309';
     case 'D':
-      return '#F97316';
+      return '#C2410C';
     default:
-      return '#EF4444';
+      return '#B91C1C';
   }
 }
 
-function escapeXml(str: string): string {
+export function escapeXml(str: string): string {
   return str
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildBadgeSvg(rightLabel: string, rightColor: string): string {
+  const leftW = 68;
+  const rightW = Math.max(106, Math.round(rightLabel.length * 6.8 + 18));
+  const totalW = leftW + rightW;
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="20" role="img" aria-label="${escapeXml(LEFT_LABEL)}: ${escapeXml(rightLabel)}">
+  <clipPath id="r"><rect width="${totalW}" height="20" rx="4" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="${leftW}" height="20" fill="${LEFT_FILL}"/>
+    <rect x="${leftW}" width="${rightW}" height="20" fill="${escapeXml(rightColor)}"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">
+    <text x="${leftW / 2}" y="14">${escapeXml(LEFT_LABEL)}</text>
+    <text x="${leftW + rightW / 2}" y="14">${escapeXml(rightLabel)}</text>
+  </g>
+</svg>`;
+}
+
+export function renderStatusBadgeSvg(label: string, color = NEUTRAL_FILL): string {
+  return buildBadgeSvg(label, color);
 }
 
 export function renderBadgeSvg(rec: ExtensionRecord | null): string {
-  const left = 'ainfo.dev';
-  const right = rec
-    ? `${rec.startupTokens.toLocaleString('en-US')} tok · Grade ${rec.grade}`
-    : 'not indexed';
-  const color = rec ? gradeColor(rec.grade) : '#64748B';
+  if (!rec) {
+    return renderStatusBadgeSvg('not indexed', NEUTRAL_FILL);
+  }
 
-  const leftW = 68;
-  const rightW = Math.max(106, right.length * 6.8 + 18);
-  const totalW = Math.round(leftW + rightW);
+  const formattedTokens = rec.startupTokens.toLocaleString('en-US');
+  const tokLabel = rec.estimated ? `~${formattedTokens} tok (est.)` : `${formattedTokens} tok`;
+  const gradeLabel = `Grade ${rec.grade}`;
+  const right = `${tokLabel}  ${gradeLabel}`;
+  const color = gradeColor(rec.grade);
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="20" role="img" aria-label="${escapeXml(left)}: ${escapeXml(right)}">
-  <linearGradient id="s" x2="0" y2="100%">
-    <stop offset="0" stop-color="#fff" stop-opacity=".08"/>
-    <stop offset="1" stop-opacity=".15"/>
-  </linearGradient>
-  <clipPath id="r"><rect width="${totalW}" height="20" rx="4" fill="#fff"/></clipPath>
-  <g clip-path="url(#r)">
-    <rect width="${leftW}" height="20" fill="#0F172A"/>
-    <rect x="${leftW}" width="${Math.round(rightW)}" height="20" fill="${color}"/>
-    <rect width="${totalW}" height="20" fill="url(#s)"/>
-  </g>
-  <g fill="#fff" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="600">
-    <text x="${leftW / 2}" y="14">${escapeXml(left)}</text>
-    <text x="${leftW + rightW / 2}" y="14">${escapeXml(right)}</text>
-  </g>
-</svg>`;
+  return buildBadgeSvg(right, color);
 }

@@ -1,4 +1,16 @@
-import type { ExtensionKind, TransportType } from '../types.js';
+import { getCrawlerUserAgent, OFFICIAL_SKILL_REPOS } from '../constants.js';
+import { isOptedOutCandidate, loadOptOutConfig } from '../overrides.js';
+import { isAllowedByRobots, readResponseWithCap } from '../ssrf.js';
+import type { ExtensionKind, OptOutConfig, TransportType } from '../types.js';
+
+export { OFFICIAL_SKILL_REPOS } from '../constants.js';
+
+export interface DiscoverMetrics {
+  blockedByRobots: number;
+  optOutSkipped: number;
+  githubRateLimitRemaining?: number;
+  errorCount: number;
+}
 
 export interface DiscoveredMcp {
   kind: 'mcp';
@@ -11,6 +23,7 @@ export interface DiscoveredMcp {
   sourceUrl: string;
   transport: TransportType;
   remoteUrl?: string;
+  robotsBlocked?: boolean;
   installCommand: string;
   packageRegistry?: string;
   packageIdentifier?: string;
@@ -30,6 +43,7 @@ export interface DiscoveredRepoFile {
   hasScripts: boolean;
   refFilesCount: number;
   stars: number;
+  repoLicense?: string;
 }
 
 export function slugify(input: string): string {
@@ -40,15 +54,110 @@ export function slugify(input: string): string {
     .slice(0, 80);
 }
 
-function githubHeaders(): Record<string, string> {
+function githubHeaders(accept = 'application/vnd.github+json'): Record<string, string> {
   const headers: Record<string, string> = {
-    'User-Agent': 'ainfo-dev-crawler/1.0 (+https://ainfo.dev)',
-    Accept: 'application/vnd.github+json',
+    'User-Agent': getCrawlerUserAgent('crawler'),
+    Accept: accept,
   };
   if (process.env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   }
   return headers;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryDelayMs(res: Response, attempt: number): number | null {
+  const retryAfter = res.headers.get('retry-after');
+  if (retryAfter) {
+    const sec = Number(retryAfter);
+    if (Number.isFinite(sec)) {
+      if (sec > 60) return null; // Too long to wait politely inside a single run
+      return Math.max(250, sec * 1000);
+    }
+  }
+  const resetHeader = res.headers.get('x-ratelimit-reset');
+  const remaining = res.headers.get('x-ratelimit-remaining');
+  if (remaining === '0' && resetHeader) {
+    const resetSec = Number(resetHeader);
+    if (Number.isFinite(resetSec)) {
+      const waitSec = resetSec - Math.floor(Date.now() / 1000);
+      if (waitSec > 60) return null;
+      if (waitSec > 0) return waitSec * 1000;
+    }
+  }
+  const base = 500 * Math.pow(2, attempt);
+  const jitter = Math.floor(Math.random() * 250);
+  return Math.min(8000, base + jitter);
+}
+
+export async function fetchGitHubWithPoliteness(
+  url: string,
+  options?: {
+    accept?: string;
+    timeoutMs?: number;
+    maxBytes?: number;
+    etagCache?: Map<string, { etag: string; body: string }>;
+    metrics?: { githubRateLimitRemaining?: number };
+    fetchFn?: typeof fetch;
+  },
+): Promise<{ ok: boolean; status: number; text: string }> {
+  const fetchFn = options?.fetchFn ?? fetch;
+  const maxBytes = options?.maxBytes ?? 2 * 1024 * 1024;
+  const timeoutMs = options?.timeoutMs ?? 10000;
+  const maxRetries = 2;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const headers = githubHeaders(options?.accept);
+    const cached = options?.etagCache?.get(url);
+    if (cached?.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+
+    const res = await fetchFn(url, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const rlRemaining = res.headers.get('x-ratelimit-remaining');
+    if (rlRemaining !== null && options?.metrics) {
+      const parsed = Number(rlRemaining);
+      if (Number.isFinite(parsed)) {
+        options.metrics.githubRateLimitRemaining = parsed;
+      }
+    }
+
+    if (res.status === 304 && cached) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: true, status: 304, text: cached.body };
+    }
+
+    if ((res.status === 403 || res.status === 429) && attempt < maxRetries) {
+      await res.body?.cancel().catch(() => {});
+      const delayMs = parseRetryDelayMs(res, attempt);
+      if (delayMs === null) {
+        return { ok: false, status: res.status, text: '' };
+      }
+      await sleep(delayMs);
+      continue;
+    }
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, status: res.status, text: '' };
+    }
+
+    const text = await readResponseWithCap(res, maxBytes);
+    const etag = res.headers.get('etag');
+    if (etag && options?.etagCache) {
+      options.etagCache.set(url, { etag, body: text });
+    }
+    return { ok: true, status: res.status, text };
+  }
+
+  return { ok: false, status: 429, text: '' };
 }
 
 interface RegistryServerEnvelope {
@@ -72,9 +181,26 @@ interface RegistryServerEnvelope {
 /**
  * Stage 1A: Pull live MCP servers from the official Model Context Protocol Registry API.
  */
-export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<DiscoveredMcp[]> {
+export async function discoverOfficialMcpRegistry(
+  maxPages = 5,
+  options?: {
+    optOutConfig?: OptOutConfig;
+    metrics?: DiscoverMetrics;
+    checkRobots?: boolean;
+  },
+): Promise<DiscoveredMcp[]> {
   const byName = new Map<string, DiscoveredMcp>();
+  const optOutConfig = options?.optOutConfig || loadOptOutConfig();
+  const checkRobots = options?.checkRobots !== false;
   let cursor: string | undefined;
+
+  if (checkRobots) {
+    const registryAllowed = await isAllowedByRobots('https://registry.modelcontextprotocol.io/v0.1/servers');
+    if (!registryAllowed) {
+      if (options?.metrics) options.metrics.blockedByRobots++;
+      return [];
+    }
+  }
 
   for (let page = 0; page < maxPages; page++) {
     const url = new URL('https://registry.modelcontextprotocol.io/v0.1/servers');
@@ -82,11 +208,12 @@ export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<Discove
     if (cursor) url.searchParams.set('cursor', cursor);
 
     const res = await fetch(url.toString(), {
-      headers: { 'User-Agent': 'ainfo-dev-crawler/1.0 (+https://ainfo.dev)' },
+      headers: { 'User-Agent': getCrawlerUserAgent('crawler') },
       signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) {
       console.warn(`[discover:mcp] Registry page ${page + 1} failed: HTTP ${res.status}`);
+      if (options?.metrics) options.metrics.errorCount++;
       break;
     }
 
@@ -103,9 +230,8 @@ export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<Discove
       const rawName = s.name.trim();
       const [nsOrOwner, ...rest] = rawName.split('/');
       const shortName = rest.length > 0 ? rest.join('/') : rawName;
-      const provider = nsOrOwner.includes('.')
-        ? nsOrOwner.split('.').reverse()[0] || nsOrOwner
-        : nsOrOwner;
+      // Preserve full namespace without naive reverse-DNS segment spoofing
+      const provider = nsOrOwner;
 
       const remote = (s.remotes || []).find((r) => r.url && r.url.startsWith('http'));
       const pkg = (s.packages || [])[0];
@@ -127,15 +253,35 @@ export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<Discove
         installCommand = s.repository?.url || rawName;
       }
 
+      const slug = `mcp-${slugify(rawName)}`;
+      const sourceUrl =
+        s.repository?.url ||
+        `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(rawName)}/versions/latest`;
+
+      if (
+        isOptedOutCandidate(
+          {
+            slug,
+            registryId: rawName,
+            sourceUrl,
+            remoteUrl: remote?.url,
+          },
+          optOutConfig,
+        )
+      ) {
+        if (options?.metrics) options.metrics.optOutSkipped++;
+        continue;
+      }
+
       const item: DiscoveredMcp = {
         kind: 'mcp',
         registryId: rawName,
-        slug: `mcp-${slugify(rawName)}`,
+        slug,
         name: shortName,
         provider,
         description: (s.description || '').trim(),
         version: s.version || 'latest',
-        sourceUrl: s.repository?.url || `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(rawName)}/versions/latest`,
+        sourceUrl,
         transport,
         remoteUrl: remote?.url,
         installCommand,
@@ -144,7 +290,6 @@ export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<Discove
         rawServerJson: s,
       };
 
-      // Deduplicate versions: keep latest seen per server name
       const existing = byName.get(rawName);
       if (!existing || item.version > existing.version) {
         byName.set(rawName, item);
@@ -159,50 +304,71 @@ export async function discoverOfficialMcpRegistry(maxPages = 5): Promise<Discove
 }
 
 /**
- * Curated high-signal official repositories hosting Agent Skills (SKILL.md), Plugins, & Subagents.
- */
-const OFFICIAL_SKILL_REPOS = [
-  'anthropics/skills',
-  'vercel-labs/agent-skills',
-  'cloudflare/skills',
-  'expo/skills',
-  'google/skills',
-  'supabase/agent-skills',
-  'stripe/ai',
-  'angular/skills',
-  'firebase/agent-skills',
-];
-
-/**
  * Stage 1B: Discover real SKILL.md, plugin.json, and agent definitions from official GitHub repos
- * via the GitHub Git Trees API (1 API call per repo — zero scraping, respects rate limits!).
+ * via the GitHub Git Trees API.
  */
-export async function discoverOfficialSkillsAndPlugins(maxPerRepo = 40): Promise<DiscoveredRepoFile[]> {
+export async function discoverOfficialSkillsAndPlugins(
+  maxPerRepo = 40,
+  options?: {
+    optOutConfig?: OptOutConfig;
+    metrics?: DiscoverMetrics;
+    etagCache?: Map<string, { etag: string; body: string }>;
+  },
+): Promise<DiscoveredRepoFile[]> {
   const discovered: DiscoveredRepoFile[] = [];
+  const optOutConfig = options?.optOutConfig || loadOptOutConfig();
+  const etagCache = options?.etagCache || new Map<string, { etag: string; body: string }>();
 
   for (const repo of OFFICIAL_SKILL_REPOS) {
+    if (
+      isOptedOutCandidate(
+        {
+          repo,
+          sourceUrl: `https://github.com/${repo}`,
+        },
+        optOutConfig,
+      )
+    ) {
+      if (options?.metrics) options.metrics.optOutSkipped++;
+      continue;
+    }
+
     try {
-      const metaRes = await fetch(`https://api.github.com/repos/${repo}`, {
-        headers: githubHeaders(),
-        signal: AbortSignal.timeout(10000),
+      const metaRes = await fetchGitHubWithPoliteness(`https://api.github.com/repos/${repo}`, {
+        timeoutMs: 10000,
+        etagCache,
+        metrics: options?.metrics,
       });
-      if (!metaRes.ok) continue;
-      const meta = (await metaRes.json()) as {
+      if (!metaRes.ok) {
+        if (options?.metrics) options.metrics.errorCount++;
+        continue;
+      }
+
+      const meta = JSON.parse(metaRes.text) as {
         default_branch?: string;
         stargazers_count?: number;
+        license?: { spdx_id?: string | null } | null;
       };
       const branch = meta.default_branch || 'main';
       const stars = meta.stargazers_count || 0;
+      const rawSpdx = meta.license?.spdx_id?.trim();
+      const repoLicense = rawSpdx && rawSpdx !== 'NOASSERTION' ? rawSpdx : undefined;
 
-      const treeRes = await fetch(
+      const treeRes = await fetchGitHubWithPoliteness(
         `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
         {
-          headers: githubHeaders(),
-          signal: AbortSignal.timeout(12000),
+          timeoutMs: 12000,
+          maxBytes: 5 * 1024 * 1024,
+          etagCache,
+          metrics: options?.metrics,
         },
       );
-      if (!treeRes.ok) continue;
-      const treeData = (await treeRes.json()) as {
+      if (!treeRes.ok) {
+        if (options?.metrics) options.metrics.errorCount++;
+        continue;
+      }
+
+      const treeData = JSON.parse(treeRes.text) as {
         tree?: Array<{ path?: string; type?: string }>;
       };
       const paths = (treeData.tree || [])
@@ -216,7 +382,6 @@ export async function discoverOfficialSkillsAndPlugins(maxPerRepo = 40): Promise
       for (const p of paths) {
         if (addedForRepo >= maxPerRepo) break;
         if (!p.endsWith('/SKILL.md') && p !== 'SKILL.md') continue;
-        // Skip duplicate plugin-bundled copies if repo also has top-level skills/
         if (p.startsWith('plugins/') && paths.some((other) => other.startsWith('skills/') && other.endsWith('/SKILL.md'))) {
           continue;
         }
@@ -227,19 +392,28 @@ export async function discoverOfficialSkillsAndPlugins(maxPerRepo = 40): Promise
         const refFilesCount = paths.filter((x) => x.startsWith(`${dirPrefix}references/`)).length;
         const folderName = dir ? dir.split('/').pop() || repo.split('/')[1] : repo.split('/')[1];
 
+        const slug = `skill-${slugify(`${provider}-${folderName}`)}`;
+        const registryId = `${repo}:${p}`;
+        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+          if (options?.metrics) options.metrics.optOutSkipped++;
+          continue;
+        }
+
         discovered.push({
           kind: 'skill',
-          registryId: `${repo}:${p}`,
-          slug: `skill-${slugify(`${provider}-${folderName}`)}`,
+          registryId,
+          slug,
           repo,
           branch,
           filePath: p,
           rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl: `https://github.com/${repo}/blob/${branch}/${p}`,
+          sourceUrl,
           provider,
           hasScripts,
           refFilesCount,
           stars,
+          repoLicense,
         });
         addedForRepo++;
       }
@@ -250,19 +424,29 @@ export async function discoverOfficialSkillsAndPlugins(maxPerRepo = 40): Promise
         if (!p.endsWith('plugin.json') && !p.endsWith('marketplace.json')) continue;
         if (p.includes('node_modules/') || p.includes('test')) continue;
         const folderName = p.includes('/') ? p.split('/').slice(-2, -1)[0] : repo.split('/')[1];
+
+        const slug = `plugin-${slugify(`${provider}-${folderName}`)}`;
+        const registryId = `${repo}:${p}`;
+        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+          if (options?.metrics) options.metrics.optOutSkipped++;
+          continue;
+        }
+
         discovered.push({
           kind: 'plugin',
-          registryId: `${repo}:${p}`,
-          slug: `plugin-${slugify(`${provider}-${folderName}`)}`,
+          registryId,
+          slug,
           repo,
           branch,
           filePath: p,
           rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl: `https://github.com/${repo}/blob/${branch}/${p}`,
+          sourceUrl,
           provider,
           hasScripts: false,
           refFilesCount: 0,
           stars,
+          repoLicense,
         });
         addedForRepo++;
       }
@@ -273,23 +457,34 @@ export async function discoverOfficialSkillsAndPlugins(maxPerRepo = 40): Promise
         if (!/(^|\/)agents\/[^/]+\.md$/i.test(p)) continue;
         if (/readme\.md$/i.test(p)) continue;
         const agentFile = p.split('/').pop()!.replace(/\.md$/i, '');
+
+        const slug = `agent-${slugify(`${provider}-${agentFile}`)}`;
+        const registryId = `${repo}:${p}`;
+        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+          if (options?.metrics) options.metrics.optOutSkipped++;
+          continue;
+        }
+
         discovered.push({
           kind: 'agent',
-          registryId: `${repo}:${p}`,
-          slug: `agent-${slugify(`${provider}-${agentFile}`)}`,
+          registryId,
+          slug,
           repo,
           branch,
           filePath: p,
           rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl: `https://github.com/${repo}/blob/${branch}/${p}`,
+          sourceUrl,
           provider,
           hasScripts: false,
           refFilesCount: 0,
           stars,
+          repoLicense,
         });
         addedForRepo++;
       }
     } catch (err) {
+      if (options?.metrics) options.metrics.errorCount++;
       console.warn(`[discover:skills] Failed repo ${repo}:`, err instanceof Error ? err.message : String(err));
     }
   }

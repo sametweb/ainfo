@@ -1,0 +1,48 @@
+{
+  "meta": {
+    "action": "before_add",
+    "scope": "project",
+    "dept": "ux",
+    "rule": "Keep UI chrome quiet (tinted neutrals + one restrained accent) with flat backgrounds; ban decorative background gradients, glowing boxes, scattered card shadows, and emoji labels—spend visual richness on one clear product focal moment."
+  },
+  "createdAt": "2027-01-01T06:38:07.692Z",
+  "store": {
+    "version": 1,
+    "counters": {
+      "G": 0,
+      "DIR": 0,
+      "PM": 0,
+      "LG": 0,
+      "UX": 0,
+      "SL": 0,
+      "SW": 1
+    },
+    "rules": [
+      {
+        "id": "P-SW-001",
+        "tier": "project",
+        "department": "swe",
+        "alsoAppliesTo": [
+          "director"
+        ],
+        "rule": "Always use Node 22 in this repo by prefixing Node/npm/tsx commands with fnm exec --using=22.",
+        "rationale": "Repo requires Node >=22.12.0 for built-in node:sqlite FTS5.",
+        "source": "VP Directive",
+        "banPattern": null,
+        "banScope": null,
+        "supersedes": null,
+        "status": "active",
+        "createdAt": "2027-01-01T05:57:20.949Z"
+      }
+    ],
+    "log": [
+      {
+        "timestamp": "2027-01-01T05:57:20.949Z",
+        "action": "ADD",
+        "ruleId": "P-SW-001",
+        "scope": "project:swe,director",
+        "summary": "Always use Node 22 in this repo by prefixing Node/npm/tsx commands with fnm exec --using=22."
+      }
+    ]
+  }
+}

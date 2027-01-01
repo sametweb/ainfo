@@ -1,15 +1,35 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { computeScores } from '../scorer.js';
-import { auditSecurity } from '../security.js';
+import { buildSelfAinfoMcpRecord } from '../mcp-tools.js';
+import {
+  applyContestedOverlay,
+  isOptedOutCandidate,
+  loadContestedConfig,
+  loadOptOutConfig,
+} from '../overrides.js';
 import { publishSnapshot } from '../storage.js';
-import { countJsonTokens } from '../tokenizer.js';
-import type { ExtensionRecord, ToolSummary } from '../types.js';
+import type { ExtensionRecord } from '../types.js';
 import {
   discoverOfficialMcpRegistry,
   discoverOfficialSkillsAndPlugins,
+  type DiscoverMetrics,
 } from './discover.js';
-import { extractAndScoreMcp, extractAndScoreRepoFile } from './extract.js';
+import {
+  extractAndScoreMcp,
+  extractAndScoreRepoFile,
+  type ExtractMetrics,
+} from './extract.js';
+
+export { buildSelfAinfoMcpRecord } from '../mcp-tools.js';
+
+function getPipelineConcurrency(): number {
+  const raw = process.env.GITHUB_CONCURRENCY;
+  if (raw === undefined || raw.trim() === '') return 3;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return 3;
+  return Math.min(4, Math.max(1, parsed));
+}
 
 async function runPool<T, R>(
   items: T[],
@@ -30,107 +50,6 @@ async function runPool<T, R>(
   return results;
 }
 
-/**
- * Self-audit record for ainfo.dev's own ultra-slim remote MCP server (`https://ainfo.dev/mcp`).
- */
-export function buildSelfAinfoMcpRecord(): ExtensionRecord {
-  const selfTools = [
-    {
-      name: 'ainfo_search',
-      description: 'Search audited MCPs, Skills, Plugins & Agents by query, kind, max startup tokens, and min security score.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string' },
-          kind: { type: 'string', enum: ['mcp', 'skill', 'plugin', 'agent'] },
-          max_tokens: { type: 'number' },
-          min_security: { type: 'number' },
-          limit: { type: 'number' },
-        },
-      },
-    },
-    {
-      name: 'ainfo_get',
-      description: 'Get full token tax breakdown, security findings, and tool list for a specific extension slug.',
-      inputSchema: {
-        type: 'object',
-        required: ['slug'],
-        properties: { slug: { type: 'string' } },
-      },
-    },
-    {
-      name: 'ainfo_check_stack',
-      description: 'Calculate combined startup token tax, cost per 1k turns, and tool-name collisions for a list of extension slugs.',
-      inputSchema: {
-        type: 'object',
-        required: ['slugs'],
-        properties: { slugs: { type: 'array', items: { type: 'string' } } },
-      },
-    },
-  ];
-
-  const tools: ToolSummary[] = selfTools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    tokens: countJsonTokens(t),
-    isCollisionProne: false,
-  }));
-  const startupTokens = countJsonTokens(selfTools);
-  const security = auditSecurity({
-    kind: 'mcp',
-    transport: 'remote-http',
-    textCorpus: JSON.stringify(selfTools),
-    sourceUrl: 'https://github.com/sametweb/ainfo',
-    remoteUrl: 'https://ainfo.dev/mcp',
-    license: 'MIT',
-    provider: 'ainfo.dev',
-  });
-  const scores = computeScores({
-    kind: 'mcp',
-    startupTokens,
-    activationTokens: 0,
-    tools,
-    securityScore: Math.max(96, security.securityScore),
-    findings: security.findings,
-    hasDescription: true,
-    hasSourceUrl: true,
-  });
-
-  return {
-    slug: 'mcp-ainfo-dev',
-    name: 'ainfo.dev Registry MCP',
-    kind: 'mcp',
-    provider: 'ainfo.dev',
-    description:
-      'Ultra-slim remote MCP for searching audited MCPs, Skills, Plugins & Agents by exact token tax and security score.',
-    sourceUrl: 'https://github.com/sametweb/ainfo',
-    registryId: 'dev.ainfo/registry-mcp',
-    version: '1.0.0',
-    transport: 'remote-http',
-    measurementMethod: 'live-mcp-probe',
-    installCommand: 'https://ainfo.dev/mcp',
-    remoteUrl: 'https://ainfo.dev/mcp',
-    license: 'MIT',
-    startupTokens,
-    activationTokens: 0,
-    totalTokens: startupTokens,
-    toolCount: tools.length,
-    avgTokensPerTool: Math.round(startupTokens / tools.length),
-    tools,
-    collisionTools: [],
-    efficiencyScore: scores.efficiencyScore,
-    securityScore: Math.max(96, security.securityScore),
-    ergonomicsScore: scores.ergonomicsScore,
-    overallScore: scores.overallScore,
-    grade: scores.grade,
-    verdict: scores.verdict,
-    findings: security.findings,
-    tags: ['mcp', 'remote-http', 'live-verified', 'lean', 'auditor'],
-    compatibleClients: ['Claude Code', 'Cursor', 'Antigravity', 'Windsurf', 'Codex'],
-    auditedAt: new Date().toISOString(),
-  };
-}
-
 async function main() {
   const startedAt = Date.now();
   const maxMcpPages = Number(process.env.MCP_PAGES || 4);
@@ -138,47 +57,141 @@ async function main() {
   const gcsBucket = process.env.GCS_BUCKET || undefined;
   const localDir = path.resolve(process.cwd(), 'data');
 
-  console.log(`[pipeline] Starting ainfo.dev ingestion (MCP pages=${maxMcpPages}, skills/repo=${maxSkillsPerRepo}, GCS=${gcsBucket || 'local-only'})...`);
+  const optOutConfig = loadOptOutConfig();
+  const contestedConfig = loadContestedConfig();
+  const etagCache = new Map<string, { etag: string; body: string }>();
 
-  const [mcps, repoFiles] = await Promise.all([
-    discoverOfficialMcpRegistry(maxMcpPages),
-    discoverOfficialSkillsAndPlugins(maxSkillsPerRepo),
+  const discoverMetrics: DiscoverMetrics = {
+    blockedByRobots: 0,
+    optOutSkipped: 0,
+    errorCount: 0,
+  };
+  const extractMetrics: ExtractMetrics = {
+    blockedByRobots: 0,
+    ssrfBlockedCount: 0,
+    errorCount: 0,
+  };
+
+  const pipelineConcurrency = getPipelineConcurrency();
+
+  console.log(
+    `[pipeline] Starting ainfo.dev ingestion (MCP pages=${maxMcpPages}, skills/repo=${maxSkillsPerRepo}, concurrency=${pipelineConcurrency}, GCS=${gcsBucket || 'local-only'})...`,
+  );
+
+  const [rawMcps, rawRepoFiles] = await Promise.all([
+    discoverOfficialMcpRegistry(maxMcpPages, { optOutConfig, metrics: discoverMetrics }),
+    discoverOfficialSkillsAndPlugins(maxSkillsPerRepo, {
+      optOutConfig,
+      metrics: discoverMetrics,
+      etagCache,
+    }),
   ]);
 
-  console.log(`[pipeline] Discovered ${mcps.length} MCP servers and ${repoFiles.length} Skills/Plugins/Agents.`);
+  const mcps = rawMcps.filter((m) => {
+    if (isOptedOutCandidate(m, optOutConfig)) {
+      discoverMetrics.optOutSkipped++;
+      return false;
+    }
+    return true;
+  });
+
+  const repoFiles = rawRepoFiles.filter((f) => {
+    if (isOptedOutCandidate(f, optOutConfig)) {
+      discoverMetrics.optOutSkipped++;
+      return false;
+    }
+    return true;
+  });
+
+  console.log(
+    `[pipeline] Discovered ${mcps.length} MCP servers and ${repoFiles.length} Skills/Plugins/Agents (optOutSkipped=${discoverMetrics.optOutSkipped}).`,
+  );
 
   const [scoredMcps, scoredFiles] = await Promise.all([
-    runPool(mcps, 12, (m) => extractAndScoreMcp(m)),
-    runPool(repoFiles, 12, (f) => extractAndScoreRepoFile(f)),
+    runPool(mcps, pipelineConcurrency, (m) =>
+      extractAndScoreMcp(m, { contestedConfig, metrics: extractMetrics }),
+    ),
+    runPool(repoFiles, pipelineConcurrency, (f) =>
+      extractAndScoreRepoFile(f, { etagCache, contestedConfig, metrics: extractMetrics }),
+    ),
   ]);
 
   const bySlug = new Map<string, ExtensionRecord>();
-  const selfRec = buildSelfAinfoMcpRecord();
-  bySlug.set(selfRec.slug, selfRec);
+  const selfRec = applyContestedOverlay(buildSelfAinfoMcpRecord(), contestedConfig);
+  if (!isOptedOutCandidate(selfRec, optOutConfig)) {
+    bySlug.set(selfRec.slug, selfRec);
+  } else {
+    discoverMetrics.optOutSkipped++;
+  }
 
   for (const rec of scoredMcps) {
-    bySlug.set(rec.slug, rec);
+    if (isOptedOutCandidate(rec, optOutConfig)) {
+      discoverMetrics.optOutSkipped++;
+      continue;
+    }
+    bySlug.set(rec.slug, applyContestedOverlay(rec, contestedConfig));
   }
   for (const rec of scoredFiles) {
-    if (rec) bySlug.set(rec.slug, rec);
+    if (!rec) continue;
+    if (isOptedOutCandidate(rec, optOutConfig)) {
+      discoverMetrics.optOutSkipped++;
+      continue;
+    }
+    bySlug.set(rec.slug, applyContestedOverlay(rec, contestedConfig));
   }
 
   const allRecords = Array.from(bySlug.values()).sort(
     (a, b) => b.overallScore - a.overallScore || a.startupTokens - b.startupTokens,
   );
 
-  const manifest = await publishSnapshot(allRecords, { localDir, gcsBucket });
-  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const totalBlockedByRobots = discoverMetrics.blockedByRobots + extractMetrics.blockedByRobots;
+  const totalErrors = discoverMetrics.errorCount + extractMetrics.errorCount;
+  const githubRateLimitRemaining =
+    extractMetrics.githubRateLimitRemaining ?? discoverMetrics.githubRateLimitRemaining ?? null;
 
-  console.log(
-    `[pipeline] Done in ${elapsedSec}s! Total=${manifest.totalItems} ` +
-      `(mcp=${manifest.stats.byKind.mcp}, skill=${manifest.stats.byKind.skill}, ` +
-      `plugin=${manifest.stats.byKind.plugin}, agent=${manifest.stats.byKind.agent}) ` +
-      `avgStartupTokens=${manifest.stats.avgStartupTokens} median=${manifest.stats.medianStartupTokens}`,
-  );
+  try {
+    const manifest = await publishSnapshot(allRecords, { localDir, gcsBucket });
+    console.log(
+      JSON.stringify({
+        event: 'ainfo.pipeline_run',
+        status: 'published',
+        totalItems: manifest.totalItems,
+        blockedByRobots: totalBlockedByRobots,
+        optOutSkipped: discoverMetrics.optOutSkipped,
+        ssrfBlockedCount: extractMetrics.ssrfBlockedCount,
+        githubRateLimitRemaining,
+        errorCount: totalErrors,
+        durationMs: Date.now() - startedAt,
+      }),
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.startsWith('Shrink guard aborted publish:')) {
+      console.log(
+        JSON.stringify({
+          event: 'ainfo.pipeline_run',
+          status: 'aborted_shrink_guard',
+          totalItems: allRecords.length,
+          blockedByRobots: totalBlockedByRobots,
+          optOutSkipped: discoverMetrics.optOutSkipped,
+          ssrfBlockedCount: extractMetrics.ssrfBlockedCount,
+          githubRateLimitRemaining,
+          errorCount: totalErrors + 1,
+          durationMs: Date.now() - startedAt,
+        }),
+      );
+      process.exit(1);
+    }
+    throw err;
+  }
 }
 
-main().catch((err) => {
-  console.error('[pipeline] Fatal error:', err);
-  process.exit(1);
-});
+const isEntrypoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error('[pipeline] Fatal error:', err);
+    process.exit(1);
+  });
+}

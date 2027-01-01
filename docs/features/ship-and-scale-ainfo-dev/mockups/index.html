@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ainfo.dev: Token-tax and static security registry for MCPs, skills, and agents</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('ainfo-theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --surface: #F8FAFC;
+      --surface-2: #F1F5F9;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --text: #0F172A;
+      --muted: #475569;
+      --dim: #58677E;
+      --accent: #2563EB;
+      --accent-ink: #FFFFFF;
+      --accent-soft: rgba(37, 99, 235, 0.08);
+      --ok: #047857;
+      --ok-soft: rgba(4, 120, 87, 0.08);
+      --warn: #B45309;
+      --warn-soft: rgba(180, 83, 9, 0.08);
+      --info: #1D4ED8;
+      --info-soft: rgba(29, 78, 216, 0.08);
+      --bad: #B91C1C;
+      --bad-soft: rgba(185, 28, 28, 0.08);
+      --overlay: rgba(15, 23, 42, 0.32);
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0F172A;
+        --surface: #1E293B;
+        --surface-2: #273449;
+        --border: #334155;
+        --border-strong: #475569;
+        --text: #F8FAFC;
+        --muted: #CBD5E1;
+        --dim: #94A3B8;
+        --accent: #60A5FA;
+        --accent-ink: #0F172A;
+        --accent-soft: rgba(96, 165, 250, 0.14);
+        --ok: #34D399;
+        --ok-soft: rgba(52, 211, 153, 0.14);
+        --warn: #FBBF24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --info: #7DD3FC;
+        --info-soft: rgba(125, 211, 252, 0.14);
+        --bad: #F87171;
+        --bad-soft: rgba(248, 113, 113, 0.14);
+        --overlay: rgba(2, 6, 23, 0.56);
+      }
+    }
+    :root[data-theme="dark"] {
+      --bg: #0F172A;
+      --surface: #1E293B;
+      --surface-2: #273449;
+      --border: #334155;
+      --border-strong: #475569;
+      --text: #F8FAFC;
+      --muted: #CBD5E1;
+      --dim: #94A3B8;
+      --accent: #60A5FA;
+      --accent-ink: #0F172A;
+      --accent-soft: rgba(96, 165, 250, 0.14);
+      --ok: #34D399;
+      --ok-soft: rgba(52, 211, 153, 0.14);
+      --warn: #FBBF24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --info: #7DD3FC;
+      --info-soft: rgba(125, 211, 252, 0.14);
+      --bad: #F87171;
+      --bad-soft: rgba(248, 113, 113, 0.14);
+      --overlay: rgba(2, 6, 23, 0.56);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: var(--sans); font-size: 16px; line-height: 24px;
+      min-height: 100vh; -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
+    h1, h2, h3 { text-wrap: balance; }
+    p { text-wrap: pretty; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
+    .skip-link { position: absolute; left: -9999px; top: 8px; background: var(--surface); color: var(--text); padding: 8px 16px; border: 1px solid var(--border-strong); border-radius: 8px; z-index: 100; font-size: 14px; line-height: 20px; }
+    .skip-link:focus { left: 16px; }
+    .wrap { max-width: 880px; margin: 0 auto; padding: 0 24px; }
+    .wrap-wide { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    /* Mockup preview ribbon (not part of production SSR) */
+    .mock-bar { background: var(--surface); border-bottom: 1px solid var(--border); font-size: 12px; line-height: 16px; color: var(--dim); padding: 8px 0; }
+    .mock-bar .wrap-wide { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .mock-links { display: flex; gap: 16px; flex-wrap: wrap; }
+    .mock-links a:hover, .mock-links a[aria-current="page"] { color: var(--text); }
+    .mock-links a[aria-current="page"] { font-weight: 600; }
+
+    header { border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 20; }
+    .nav { display: flex; align-items: center; justify-content: space-between; height: 64px; gap: 16px; }
+    .logo { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; line-height: 24px; letter-spacing: -0.02em; }
+    .logo-mark { width: 24px; height: 24px; border-radius: 4px; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700; }
+    .nav-right { display: flex; align-items: center; gap: 20px; font-size: 14px; line-height: 20px; color: var(--muted); }
+    .nav-right a:hover { color: var(--text); }
+    .theme-btn, .nav-mcp {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+    .nav-mcp { font-family: var(--mono); }
+    .theme-btn:hover, .nav-mcp:hover { border-color: var(--border-strong); }
+
+    /* Centered Search-First Hero */
+    .hero { text-align: center; padding: 64px 0 40px; }
+    h1 {
+      font-size: clamp(28px, 4vw, 40px); line-height: 1.12; font-weight: 700;
+      letter-spacing: -0.03em; max-width: 640px; margin: 0 auto;
+    }
+    .lead { font-size: 16px; line-height: 24px; color: var(--muted); max-width: 560px; margin: 16px auto 0; }
+    .search-shell { position: relative; max-width: 640px; margin: 32px auto 0; }
+    .search-input {
+      width: 100%; height: 52px;
+      background: var(--bg); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 12px 16px 12px 44px;
+      font-size: 16px; line-height: 24px; color: var(--text);
+    }
+    .search-input::placeholder { color: var(--dim); }
+    .search-input:focus { border-color: var(--accent); }
+    .search-icon { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: var(--dim); pointer-events: none; }
+    .hero-sub {
+      display: flex; justify-content: center; align-items: center; gap: 16px; flex-wrap: wrap;
+      margin-top: 16px; font-size: 14px; line-height: 20px; color: var(--dim);
+    }
+    .link-btn {
+      background: transparent; border: none; color: var(--accent); font-size: 14px; line-height: 20px;
+      font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 4px;
+    }
+    .link-plain { color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
+    .link-plain:hover { color: var(--text); }
+
+    /* Quiet Filter Bar */
+    .filter-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
+      padding: 16px 0; border-bottom: 1px solid var(--border);
+    }
+    .tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+    .tab {
+      background: transparent; border: none; color: var(--muted);
+      font-size: 14px; line-height: 20px; font-weight: 500;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer;
+    }
+    .tab:hover { color: var(--text); background: var(--surface); }
+    .tab.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+    .sort-select {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--muted);
+    }
+
+    .list-meta { font-size: 12px; line-height: 16px; color: var(--dim); padding: 16px 0 8px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+
+    /* Spacious Scannable List Rows */
+    .row-list { list-style: none; }
+    .row {
+      display: flex; align-items: center; justify-content: space-between; gap: 24px;
+      padding: 20px 8px; border-bottom: 1px solid var(--border);
+      transition: opacity 150ms var(--ease);
+    }
+    .row:hover { background: var(--surface); }
+    .row-main { min-width: 0; flex: 1; }
+    .row-title-btn {
+      background: transparent; border: none; text-align: left; cursor: pointer;
+      font-size: 16px; line-height: 24px; font-weight: 600; color: var(--text); padding: 0;
+    }
+    .row-title-btn:hover { color: var(--accent); }
+    .row-desc { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 4px; max-width: 520px; }
+    .row-meta { font-family: var(--mono); font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; display: flex; gap: 12px; flex-wrap: wrap; }
+    .row-right { display: flex; align-items: center; gap: 20px; flex-shrink: 0; }
+    .tok { font-family: var(--mono); font-size: 14px; line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; min-width: 108px; }
+    .tok.est { color: var(--warn); }
+    .tok-note { display: block; font-family: var(--sans); font-size: 12px; line-height: 16px; font-weight: 400; color: var(--dim); }
+    .tok-note.review { color: var(--info); }
+    .grade {
+      font-family: var(--mono); font-size: 12px; line-height: 16px; font-weight: 700;
+      padding: 4px 8px; border-radius: 4px; min-width: 36px; text-align: center;
+    }
+    .g-a { background: var(--ok-soft); color: var(--ok); }
+    .g-b { background: var(--info-soft); color: var(--info); }
+    .g-c { background: var(--warn-soft); color: var(--warn); }
+    .g-f { background: var(--bad-soft); color: var(--bad); }
+    .g-rev { background: var(--info-soft); color: var(--info); }
+
+    .btn-add {
+      background: transparent; border: 1px solid var(--border); color: var(--muted);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+    }
+    .btn-add:hover { border-color: var(--border-strong); color: var(--text); }
+    .btn-add.added { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+    /* Calm Bottom Waitlist */
+    .waitlist { margin: 64px 0; padding: 32px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
+    .wl-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+    .waitlist h2 { font-size: 20px; line-height: 28px; font-weight: 600; }
+    .waitlist-lead { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 8px; max-width: 560px; }
+    .seg { display: inline-flex; gap: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+    .seg button { background: transparent; border: none; color: var(--dim); font-size: 12px; line-height: 16px; font-weight: 500; padding: 4px 8px; border-radius: 4px; cursor: pointer; }
+    .seg button.active { background: var(--surface-2); color: var(--text); font-weight: 600; }
+
+    .wl-grid { display: grid; grid-template-columns: 1.4fr 1fr auto; gap: 12px; margin-top: 20px; align-items: end; }
+    .field label { display: block; font-size: 12px; line-height: 16px; color: var(--muted); margin-bottom: 4px; }
+    .field input, .field select {
+      width: 100%; height: 40px; background: var(--bg); border: 1px solid var(--border-strong);
+      border-radius: 8px; padding: 8px 12px; font-size: 14px; line-height: 20px; color: var(--text);
+    }
+    .btn-primary {
+      height: 40px; background: var(--accent); color: var(--accent-ink);
+      border: none; border-radius: 8px; padding: 8px 16px;
+      font-size: 14px; line-height: 20px; font-weight: 600; cursor: pointer; white-space: nowrap;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .consent { display: flex; align-items: flex-start; gap: 8px; margin-top: 16px; font-size: 14px; line-height: 20px; color: var(--muted); cursor: pointer; }
+    .consent input { margin-top: 4px; accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; }
+    .notice { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 8px; }
+    .notice a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+    .wl-msg { margin-top: 12px; font-size: 14px; line-height: 20px; color: var(--ok); }
+    .wl-msg.err { color: var(--bad); }
+    .hp-field { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+
+    /* Slide-over Quick Preview Drawer */
+    .drawer-backdrop { position: fixed; inset: 0; background: var(--overlay); z-index: 50; display: none; justify-content: flex-end; }
+    .drawer-backdrop.open { display: flex; }
+    .drawer {
+      width: min(480px, 100%); height: 100%; background: var(--bg);
+      border-left: 1px solid var(--border); padding: 24px;
+      overflow-y: auto; display: flex; flex-direction: column; gap: 24px;
+    }
+    .drawer-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+    .drawer h2 { font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: -0.02em; }
+    .btn-close {
+      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+      border-radius: 8px; padding: 8px 12px; font-size: 12px; line-height: 16px; font-weight: 600; cursor: pointer;
+    }
+    .d-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .d-lbl { font-size: 12px; line-height: 16px; color: var(--dim); }
+    .d-val { font-family: var(--mono); font-size: 16px; line-height: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .d-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; font-size: 14px; line-height: 20px; color: var(--muted); }
+    .d-box-info { background: var(--info-soft); border: 1px solid var(--border-strong); border-radius: 8px; padding: 16px; font-size: 14px; line-height: 20px; color: var(--info); }
+    .code-box { font-family: var(--mono); font-size: 12px; line-height: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; word-break: break-all; }
+    progress { width: 100%; height: 8px; appearance: none; border: none; border-radius: 4px; background: var(--surface-2); overflow: hidden; margin-top: 4px; }
+    progress::-webkit-progress-bar { background: var(--surface-2); border-radius: 4px; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+    progress::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+    .drawer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+
+    /* Stack Dock */
+    .dock {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 40;
+      width: min(680px, calc(100% - 32px));
+      background: var(--bg); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 12px 16px;
+      display: none; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    }
+    .dock.open { display: flex; }
+    .dock-sum { font-family: var(--mono); font-size: 14px; line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .dock-sub { font-size: 12px; line-height: 16px; color: var(--dim); }
+
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; z-index: 70;
+      background: var(--text); color: var(--bg);
+      font-size: 12px; line-height: 16px; font-weight: 600;
+      padding: 12px 16px; border-radius: 8px;
+      opacity: 0; transform: translateY(8px); pointer-events: none;
+      transition: opacity 200ms var(--ease), transform 200ms var(--ease);
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    body.has-dock .toast { bottom: 88px; }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0 48px; font-size: 12px; line-height: 16px; color: var(--dim); }
+    body.has-dock footer { padding-bottom: 104px; }
+    .footer-top { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a:hover { color: var(--text); }
+    .footer-legal { margin-top: 16px; max-width: 72ch; }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 720px) {
+      .wrap, .wrap-wide { padding: 0 16px; }
+      .nav { height: auto; flex-wrap: wrap; padding: 12px 0; }
+      .nav-right { gap: 12px; width: 100%; justify-content: space-between; flex-wrap: wrap; }
+      .hero { padding: 40px 0 24px; }
+      .row { flex-direction: column; align-items: flex-start; gap: 12px; }
+      .row-right { width: 100%; justify-content: space-between; }
+      .tok { text-align: left; min-width: 0; }
+      .wl-grid { grid-template-columns: 1fr; }
+      .waitlist { padding: 24px 16px; }
+      .theme-btn, .nav-mcp, .btn-add, .tab, .btn-primary, .btn-close { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+  </style>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <div class="mock-bar">
+    <div class="wrap-wide">
+      <span>Canonical mockup: Daylight Utility</span>
+      <nav class="mock-links" aria-label="Mockup pages">
+        <a href="index.html" aria-current="page">Home index</a>
+        <a href="item-detail.html">Item detail</a>
+        <a href="legal-and-methodology.html">Legal and methodology</a>
+        <a href="status-and-waitlist.html">Status and waitlist</a>
+      </nav>
+    </div>
+  </div>
+
+  <header>
+    <div class="wrap-wide nav">
+      <a href="index.html" class="logo" aria-label="ainfo.dev home"><span class="logo-mark" aria-hidden="true">ai</span><span>ainfo.dev</span></a>
+      <nav class="nav-right" aria-label="Primary">
+        <a href="legal-and-methodology.html#methodology">Methodology</a>
+        <a href="#waitlist">Waitlist</a>
+        <button type="button" class="nav-mcp" data-copy="https://ainfo.dev/mcp" data-toast="MCP endpoint copied" aria-label="Copy MCP endpoint (304 startup tokens)">MCP 304 tok</button>
+        <button type="button" class="theme-btn" id="themeToggle" aria-pressed="false">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" class="wrap" tabindex="-1">
+    <section class="hero">
+      <h1>Token-tax and static security registry for MCPs, skills, and agents</h1>
+      <p class="lead">Check always-on context cost, static heuristic signals, and tool collisions across 388 indexed extensions before you install them.</p>
+
+      <div class="search-shell">
+        <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <label class="sr-only" for="q">Search MCP servers, skills, plugins, and agents</label>
+        <input id="q" class="search-input" type="search" maxlength="200" placeholder="Search MCP servers, skills, providers, or tools" />
+      </div>
+
+      <div class="hero-sub">
+        <button type="button" class="link-btn" data-copy="https://ainfo.dev/mcp" data-toast="MCP endpoint copied">Copy MCP endpoint</button>
+        <span>304 startup tokens (o200k_base)</span>
+        <a class="link-plain" href="#waitlist">Pro CI waitlist</a>
+      </div>
+    </section>
+
+    <div class="filter-row">
+      <div class="tabs" role="group" aria-label="Filter by type" id="tabs">
+        <button type="button" class="tab active" data-kind="" aria-pressed="true">All</button>
+        <button type="button" class="tab" data-kind="mcp" aria-pressed="false">MCP</button>
+        <button type="button" class="tab" data-kind="skill" aria-pressed="false">Skills</button>
+        <button type="button" class="tab" data-kind="plugin" aria-pressed="false">Plugins</button>
+        <button type="button" class="tab" data-kind="agent" aria-pressed="false">Agents</button>
+      </div>
+      <label class="sr-only" for="sort">Sort extensions</label>
+      <select id="sort" class="sort-select">
+        <option value="score">Highest score</option>
+        <option value="bloated">Largest startup tax</option>
+        <option value="lean">Leanest first</option>
+        <option value="security">Security heuristic</option>
+      </select>
+    </div>
+
+    <div class="list-meta" role="status" aria-live="polite" id="resultMeta"></div>
+    <ul class="row-list" id="list" aria-label="Indexed extensions"></ul>
+
+    <section id="waitlist" class="waitlist" aria-labelledby="wl-h">
+      <div class="wl-head">
+        <div>
+          <h2 id="wl-h">Pro and CI GitHub Action waitlist</h2>
+          <p class="waitlist-lead" id="wlLead">Optional email updates for automated PR token-budget checks. The public registry, REST API, badges, and Remote MCP stay free.</p>
+        </div>
+        <div class="seg" role="group" aria-label="Mockup waitlist state">
+          <button type="button" class="active" data-wl="active">Active form</button>
+          <button type="button" data-wl="off">Coming soon</button>
+        </div>
+      </div>
+
+      <form id="wlForm" novalidate>
+        <div class="hp-field" aria-hidden="true">
+          <label for="wl-website">Website</label>
+          <input id="wl-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+        </div>
+        <div class="wl-grid">
+          <div class="field">
+            <label for="wl-email">Email address</label>
+            <input id="wl-email" type="email" maxlength="254" autocomplete="email" placeholder="you@company.com" required />
+          </div>
+          <div class="field">
+            <label for="wl-use">Use case (optional)</label>
+            <select id="wl-use">
+              <option value="">Select use case</option>
+              <option value="ci-pr-checks">PR token-budget checks</option>
+              <option value="team-policy">Team policy gates</option>
+              <option value="badge-alerts">Badge drift alerts</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <button type="submit" class="btn-primary">Join waitlist</button>
+        </div>
+        <label class="consent" for="wl-consent">
+          <input id="wl-consent" type="checkbox" required />
+          <span>I agree to receive occasional email updates about the ainfo.dev Pro / CI GitHub Action launch. You can unsubscribe anytime.</span>
+        </label>
+        <p class="notice">We collect your email solely to notify you about the Pro / CI GitHub Action waitlist. We do not sell or share your email for cross-context behavioral advertising. See our <a href="legal-and-methodology.html#privacy">Privacy Policy</a> for retention and deletion rights.</p>
+        <div id="wlMsg" class="wl-msg" role="status" aria-live="polite"></div>
+      </form>
+
+      <div id="wlOff" class="hidden" style="margin-top:16px">
+        <p class="waitlist-lead" style="margin-top:0">Waitlist signup opens soon while we finalize email confirmation and contact disclosures. Zero email addresses are collected yet.</p>
+        <p class="notice" style="margin-top:12px"><a href="legal-and-methodology.html#methodology">Read methodology</a> &nbsp; <a href="legal-and-methodology.html#privacy">Privacy Policy</a></p>
+      </div>
+    </section>
+  </main>
+
+  <div class="drawer-backdrop" id="backdrop" role="dialog" aria-modal="true" aria-labelledby="dTitle">
+    <div class="drawer" id="drawer"></div>
+  </div>
+
+  <div class="dock" id="dock" role="region" aria-label="Selected stack">
+    <div>
+      <div class="dock-sum" id="dockSum" aria-live="polite"></div>
+      <div class="dock-sub" id="dockSub"></div>
+    </div>
+    <button type="button" class="btn-close" id="clearStack">Clear stack</button>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <footer>
+    <div class="wrap-wide">
+      <div class="footer-top">
+        <span><strong>ainfo.dev</strong> GCS snapshot 2027-01-01</span>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="legal-and-methodology.html#methodology">Methodology</a>
+          <a href="legal-and-methodology.html#dispute">Dispute / Opt-Out</a>
+          <a href="legal-and-methodology.html#privacy">Privacy Policy</a>
+          <a href="legal-and-methodology.html#terms">Terms &amp; Disclaimers</a>
+          <a href="#api" data-copy="https://ainfo.dev/api/v1/stats" data-toast="REST API URL copied">REST API</a>
+          <a href="#llms" data-copy="https://ainfo.dev/llms.txt" data-toast="llms.txt URL copied">llms.txt</a>
+          <a href="#sitemap" data-copy="https://ainfo.dev/sitemap.xml" data-toast="Sitemap URL copied">Sitemap</a>
+        </nav>
+      </div>
+      <p class="footer-legal">
+        All product names, logos, and trademarks are property of their respective owners. ainfo.dev is an independent project and is not affiliated with or endorsed by any listed vendor or registry. Grades are point-in-time automated static heuristics, not security audits or endorsements.
+      </p>
+    </div>
+  </footer>
+
+  <script>
+    const ITEMS = [
+      { slug: 'mcp-ainfo-dev', name: 'ainfo.dev Registry MCP', kind: 'mcp', provider: 'dev.ainfo', desc: 'Slim remote MCP for searching indexed extensions by startup token tax and static heuristic score.', startupTokens: 304, eff: 100, sec: 94, erg: 98, overall: 97, grade: 'A+', est: false, method: 'Self-measured', review: false, license: 'MIT (pending root file)' },
+      { slug: 'skill-example-docs', name: 'example-docs-guide', kind: 'skill', provider: 'example-org', desc: 'Progressive-disclosure markdown skill for API conventions and concise error handling.', startupTokens: 24, eff: 100, sec: 96, erg: 98, overall: 98, grade: 'A+', est: false, method: 'Measured', review: false, license: 'MIT' },
+      { slug: 'mcp-example-crm', name: 'remote-crm', kind: 'mcp', provider: 'com.example.crm', desc: 'Hosted CRM lookup server. Auth-gated endpoint during crawl; token count estimated from metadata.', startupTokens: 1080, eff: 94, sec: 88, erg: 79, overall: 88, grade: 'A', est: true, method: 'Estimated', review: false, license: '' },
+      { slug: 'mcp-example-workspace', name: 'workspace-tools', kind: 'mcp', provider: 'io.example', desc: 'Remote HTTP MCP exposing project listing, document lookup, and task search schemas.', startupTokens: 1420, eff: 85, sec: 89, erg: 80, overall: 83, grade: 'B', est: false, method: 'Measured', review: false, license: '' },
+      { slug: 'mcp-example-sync', name: 'data-sync', kind: 'mcp', provider: 'com.example.data', desc: 'Multi-tool warehouse sync server. One static rule match is currently under maintainer review.', startupTokens: 8450, eff: 38, sec: 71, erg: 68, overall: 68, grade: 'C', est: false, method: 'Measured', review: true, license: 'Apache-2.0' },
+      { slug: 'plugin-example-cli', name: 'cli-workflow-bundle', kind: 'plugin', provider: 'example-tools', desc: 'Lightweight plugin manifest bundling three on-demand agent instructions.', startupTokens: 32, eff: 98, sec: 92, erg: 94, overall: 95, grade: 'A+', est: false, method: 'Measured', review: false, license: 'MIT' },
+      { slug: 'agent-example-review', name: 'design-system-agent', kind: 'agent', provider: 'example-org', desc: 'Focused subagent instruction file with minimal idle token cost.', startupTokens: 18, eff: 100, sec: 95, erg: 98, overall: 98, grade: 'A+', est: false, method: 'Measured', review: false, license: 'MIT' },
+    ];
+
+    const stack = new Set();
+    let kind = '';
+    let toastTimer = null;
+
+    function isDarkNow() {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr) return attr === 'dark';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    function syncThemeBtn() {
+      const dark = isDarkNow();
+      const b = document.getElementById('themeToggle');
+      b.textContent = dark ? 'Light mode' : 'Dark mode';
+      b.setAttribute('aria-pressed', String(dark));
+    }
+
+    function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+    function gCls(g, rev) { return rev ? 'g-rev' : (g === 'A+' || g === 'A') ? 'g-a' : g === 'B' ? 'g-b' : (g === 'C' || g === 'D') ? 'g-c' : 'g-f'; }
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg; el.classList.add('show');
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    function render() {
+      const q = document.getElementById('q').value.trim().toLowerCase();
+      const sort = document.getElementById('sort').value;
+      const rows = ITEMS.filter((i) => (!kind || i.kind === kind) && (!q || (i.name + ' ' + i.provider + ' ' + i.desc).toLowerCase().includes(q)));
+      if (sort === 'bloated') rows.sort((a,b) => b.startupTokens - a.startupTokens);
+      else if (sort === 'lean') rows.sort((a,b) => a.startupTokens - b.startupTokens);
+      else if (sort === 'security') rows.sort((a,b) => b.sec - a.sec);
+      else rows.sort((a,b) => b.overall - a.overall);
+
+      document.getElementById('resultMeta').innerHTML =
+        '<span>Showing ' + rows.length + ' of 388 indexed extensions</span><span>Select any row for quick preview</span>';
+
+      const list = document.getElementById('list');
+      if (!rows.length) {
+        list.innerHTML = '<li style="padding:48px 0;text-align:center;color:var(--muted)">No matching extensions found.<br /><button type="button" class="btn-add" id="resetBtn" style="margin-top:12px">Reset filters</button></li>';
+        return;
+      }
+      list.innerHTML = rows.map((i) => {
+        const added = stack.has(i.slug);
+        const tokLabel = i.est ? '~' + i.startupTokens.toLocaleString('en-US') + ' tok' : i.startupTokens.toLocaleString('en-US') + ' tok';
+        const note = i.review ? '<span class="tok-note review">Under review</span>' : i.est ? '<span class="tok-note">Estimated</span>' : '<span class="tok-note">' + esc(i.method) + '</span>';
+        return '<li class="row">' +
+          '<div class="row-main">' +
+            '<button type="button" class="row-title-btn" data-open="' + esc(i.slug) + '">' + esc(i.name) + '</button>' +
+            '<p class="row-desc">' + esc(i.desc) + '</p>' +
+            '<div class="row-meta"><span>' + esc(i.kind) + '</span><span>' + esc(i.provider) + '</span><span>Security ' + i.sec + '/100</span></div>' +
+          '</div>' +
+          '<div class="row-right">' +
+            '<div class="tok ' + (i.est ? 'est' : '') + '">' + tokLabel + note + '</div>' +
+            '<span class="grade ' + gCls(i.grade, i.review) + '">' + esc(i.grade) + '</span>' +
+            '<button type="button" class="btn-add ' + (added ? 'added' : '') + '" data-stack="' + esc(i.slug) + '" aria-pressed="' + added + '">' + (added ? 'Added' : 'Add') + '</button>' +
+          '</div>' +
+        '</li>';
+      }).join('');
+    }
+
+    function openDrawer(slug) {
+      const i = ITEMS.find((x) => x.slug === slug);
+      if (!i) return;
+      const tokText = i.est ? '~' + i.startupTokens.toLocaleString('en-US') + ' tok (est.)' : i.startupTokens.toLocaleString('en-US') + ' tok';
+      const sonnet = ((i.startupTokens * 1000) / 1000000 * 3).toFixed(2);
+      const lic = i.license ? esc(i.license) : 'Not declared in frontmatter (see upstream repo)';
+      const reviewBox = i.review ? '<div class="d-box-info">Finding under maintainer review (since 2027-01-01). High/critical penalty styling is muted while factual metadata stays visible.</div>' : '';
+      const md = '[![ainfo.dev](https://ainfo.dev/badge/' + i.slug + '.svg)](https://ainfo.dev/item/' + i.slug + ')';
+      document.getElementById('drawer').innerHTML =
+        '<div class="drawer-top"><div><div style="font-family:var(--mono);font-size:12px;color:var(--dim)">' + esc(i.kind) + '  ' + esc(i.provider) + '</div><h2 id="dTitle">' + esc(i.name) + '</h2></div><button type="button" class="btn-close" id="closeDrawer">Close</button></div>' +
+        '<p style="color:var(--muted);font-size:14px;line-height:20px">' + esc(i.desc) + '</p>' +
+        '<div class="d-stats"><div><div class="d-lbl">Startup tax</div><div class="d-val">' + tokText + '</div></div><div><div class="d-lbl">Grade</div><div class="d-val">' + esc(i.grade) + ' (' + i.overall + ')</div></div><div><div class="d-lbl">Cost / 1k turns</div><div class="d-val">' + (i.est ? '~' : '') + '$' + sonnet + '</div></div></div>' +
+        '<div style="display:flex;flex-direction:column;gap:12px;font-size:14px;line-height:20px">' +
+          '<div>Context efficiency ' + i.eff + '/100<progress value="' + i.eff + '" max="100"></progress></div>' +
+          '<div>Security heuristic ' + i.sec + '/100<progress value="' + i.sec + '" max="100"></progress></div>' +
+          '<div>Agent ergonomics ' + i.erg + '/100<progress value="' + i.erg + '" max="100"></progress></div>' +
+        '</div>' +
+        reviewBox +
+        '<div class="d-box">Automated static heuristic snapshot generated via deterministic pattern matching on public metadata (last audited 2027-01-01). Pattern matches are not confirmed vulnerabilities or malice. Not a security audit or warranty.</div>' +
+        '<div style="font-size:14px;line-height:20px;color:var(--muted)"><strong>License:</strong> ' + lic + '</div>' +
+        '<div><div class="d-lbl" style="margin-bottom:8px">README badge markdown</div><div class="code-box">' + esc(md) + '</div><button type="button" class="btn-add" style="margin-top:8px" data-copy="' + esc(md) + '" data-toast="Badge markdown copied">Copy badge markdown</button></div>' +
+        '<div class="drawer-actions"><a href="item-detail.html" class="btn-primary">Open full detail page</a><a href="legal-and-methodology.html#dispute" class="link-plain" style="font-size:14px">Flag inaccuracy or request removal</a></div>';
+      document.getElementById('backdrop').classList.add('open');
+      document.getElementById('closeDrawer').focus();
+    }
+
+    function updateDock() {
+      const sel = ITEMS.filter((i) => stack.has(i.slug));
+      document.body.classList.toggle('has-dock', sel.length > 0);
+      document.getElementById('dock').classList.toggle('open', sel.length > 0);
+      if (!sel.length) return;
+      const tot = sel.reduce((s, i) => s + i.startupTokens, 0);
+      const est = sel.some((i) => i.est);
+      const sonnet = ((tot * 1000) / 1000000 * 3).toFixed(2);
+      document.getElementById('dockSum').textContent = sel.length + ' selected  ' + (est ? '~' : '') + tot.toLocaleString('en-US') + ' tok/turn' + (est ? ' (est.)' : '');
+      document.getElementById('dockSub').textContent = 'Illustrative cost: about $' + sonnet + ' per 1,000 Sonnet input turns';
+    }
+
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      const next = isDarkNow() ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try { localStorage.setItem('ainfo-theme', next); } catch (e) {}
+      syncThemeBtn();
+    });
+
+    document.addEventListener('click', async (e) => {
+      const open = e.target.closest('[data-open]');
+      if (open) { openDrawer(open.dataset.open); return; }
+      if (e.target.id === 'closeDrawer' || e.target.id === 'backdrop') { document.getElementById('backdrop').classList.remove('open'); return; }
+      const cp = e.target.closest('[data-copy]');
+      if (cp) {
+        e.preventDefault();
+        try { if (!navigator.clipboard) throw 0; await navigator.clipboard.writeText(cp.dataset.copy); toast(cp.dataset.toast || 'Copied'); }
+        catch { toast('Copy manually: ' + cp.dataset.copy); }
+        return;
+      }
+      const st = e.target.closest('[data-stack]');
+      if (st) {
+        const s = st.dataset.stack;
+        if (stack.has(s)) stack.delete(s); else stack.add(s);
+        render(); updateDock(); return;
+      }
+      if (e.target.id === 'clearStack') { stack.clear(); render(); updateDock(); toast('Stack cleared'); return; }
+      if (e.target.id === 'resetBtn') {
+        document.getElementById('q').value = ''; kind = '';
+        document.querySelectorAll('#tabs .tab').forEach((t) => { const a = t.dataset.kind === ''; t.classList.toggle('active', a); t.setAttribute('aria-pressed', String(a)); });
+        render(); return;
+      }
+      const wl = e.target.closest('[data-wl]');
+      if (wl) {
+        const off = wl.dataset.wl === 'off';
+        document.querySelectorAll('[data-wl]').forEach((b) => b.classList.toggle('active', b === wl));
+        document.getElementById('wlForm').classList.toggle('hidden', off);
+        document.getElementById('wlLead').classList.toggle('hidden', off);
+        document.getElementById('wlOff').classList.toggle('hidden', !off);
+      }
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('backdrop').classList.remove('open'); });
+    document.querySelectorAll('#tabs .tab').forEach((t) => {
+      t.addEventListener('click', () => {
+        kind = t.dataset.kind;
+        document.querySelectorAll('#tabs .tab').forEach((x) => { const a = x === t; x.classList.toggle('active', a); x.setAttribute('aria-pressed', String(a)); });
+        render();
+      });
+    });
+    document.getElementById('q').addEventListener('input', render);
+    document.getElementById('sort').addEventListener('change', render);
+    document.getElementById('wlForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('wlMsg');
+      msg.classList.remove('err');
+      if (!document.getElementById('wl-email').value.includes('@')) { msg.classList.add('err'); msg.textContent = 'Enter a valid email address.'; return; }
+      if (!document.getElementById('wl-consent').checked) { msg.classList.add('err'); msg.textContent = 'Check the consent box to continue.'; return; }
+      msg.textContent = 'Check your inbox to confirm your email. We will not add you until you confirm.';
+      e.target.reset();
+    });
+
+    syncThemeBtn();
+    render();
+  </script>
+</body>
+</html>
