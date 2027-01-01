@@ -240,6 +240,41 @@ main { flex: 1; }
 .link-plain { color: var(--muted); text-decoration: underline; text-underline-offset: 4px; }
 .link-plain:hover { color: var(--text); }
 
+/* Collapsible Quick Guide */
+.guide { margin-top: 12px; }
+.guide summary {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 13px; line-height: 20px; font-weight: 500;
+  color: var(--muted); cursor: pointer; list-style: none;
+  padding: 4px 0;
+}
+.guide summary::-webkit-details-marker { display: none; }
+.guide summary:hover { color: var(--text); }
+.guide summary::before { content: "+"; font-family: var(--mono); font-weight: 700; color: var(--accent); width: 12px; }
+.guide[open] summary::before { content: "-"; }
+.guide-panel {
+  margin-top: 12px; padding: 20px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+}
+.guide-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px 24px; }
+.guide-item h3 { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
+.guide-item p { font-size: 13px; line-height: 20px; color: var(--muted); margin-top: 4px; }
+.guide-foot { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; line-height: 20px; color: var(--dim); }
+.guide-foot a { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+
+/* Calm Bottom Metric Explainer */
+.explainer {
+  margin-top: 48px; padding-top: 32px;
+  border-top: 1px solid var(--border);
+}
+.explainer-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.explainer-head h2 { font-size: 18px; line-height: 24px; font-weight: 600; letter-spacing: -0.015em; color: var(--text); }
+.explainer-head a { font-size: 14px; line-height: 20px; color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+.explainer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 20px; }
+.explainer-col h3 { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text); }
+.explainer-col p { font-size: 14px; line-height: 20px; color: var(--muted); margin-top: 8px; }
+.d-help { font-size: 12px; line-height: 16px; color: var(--dim); margin-top: 4px; }
+
 /* Quiet Filter Bar */
 .filter-row {
   display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
@@ -542,6 +577,8 @@ body.has-dock footer { padding-bottom: 104px; }
   .row-right { width: 100%; justify-content: space-between; }
   .tok { text-align: left; min-width: 0; }
   .wl-grid { grid-template-columns: 1fr; }
+  .guide-grid { grid-template-columns: 1fr; }
+  .explainer-grid { grid-template-columns: 1fr; gap: 20px; }
   .waitlist { padding: 24px 16px; }
   .metrics-row { grid-template-columns: 1fr 1fr; }
   .finding { grid-template-columns: 1fr; gap: 8px; }
@@ -733,12 +770,40 @@ export function renderHomeHtml(
       </div>
       <label class="sr-only" for="sort">Sort extensions</label>
       <select id="sort" class="sort-select">
-        <option value="score">Highest score</option>
+        <option value="notable" selected>Featured (live-measured)</option>
         <option value="bloated">Largest startup tax</option>
+        <option value="score">Highest score</option>
         <option value="lean">Leanest first</option>
         <option value="security">Security heuristic</option>
       </select>
     </div>
+
+    <details class="guide">
+      <summary>What do these numbers mean?</summary>
+      <div class="guide-panel">
+        <div class="guide-grid">
+          <div class="guide-item">
+            <h3>Startup tokens</h3>
+            <p>Tokens added to your agent context on every turn (o200k_base). MCP tool schemas stay loaded every turn, while Skills load compact metadata idle and full instructions only when triggered.</p>
+          </div>
+          <div class="guide-item">
+            <h3>Measured versus estimated</h3>
+            <p>Measured entries come from read-only live MCP tools/list probes or raw SKILL.md files. Auth-gated or STDIO MCPs use a 2.4x metadata estimate and are capped at Grade B until live-probed.</p>
+          </div>
+          <div class="guide-item">
+            <h3>Security heuristic (0 to 100)</h3>
+            <p>Deterministic static checks on transport, curated provenance, declared license, and risk regex patterns starting from a neutral 76 baseline. No LLM inference and not a penetration test.</p>
+          </div>
+          <div class="guide-item">
+            <h3>Composite grade and stack check</h3>
+            <p>Grades weigh Efficiency (40%), Security (35%), and Ergonomics (25%). Click Add on multiple extensions to calculate combined per-turn token cost and spot generic tool-name collisions.</p>
+          </div>
+        </div>
+        <div class="guide-foot">
+          Want the full formula, rule penalties, and dispute policy? <a href="/methodology">Read full methodology</a>
+        </div>
+      </div>
+    </details>
 
     <div class="list-meta" role="status" aria-live="polite" id="resultMeta">
       <span>Showing ${items.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} indexed extensions</span>
@@ -747,6 +812,27 @@ export function renderHomeHtml(
     <ul class="row-list" id="list" aria-label="Indexed extensions">
       ${items.length > 0 ? items.map(renderRowHtml).join('') : '<li class="empty-row"><p>No extensions indexed in this snapshot.</p></li>'}
     </ul>
+
+    <section class="explainer" aria-labelledby="explainer-h">
+      <div class="explainer-head">
+        <h2 id="explainer-h">How to read ainfo.dev metrics</h2>
+        <a href="/methodology">Full methodology</a>
+      </div>
+      <div class="explainer-grid">
+        <div class="explainer-col">
+          <h3>Why startup tokens matter</h3>
+          <p>Every enabled MCP server injects its full JSON tool schema into every single prompt turn, even when you never call its tools. Large schemas silently consume context window and input-token spend; progressive-disclosure Skills keep idle overhead near zero.</p>
+        </div>
+        <div class="explainer-col">
+          <h3>How grades are calculated</h3>
+          <p>Each extension receives a composite score from Context efficiency (40%), deterministic Static security heuristics (35%, neutral base 76), and Agent ergonomics (25%, tool count and collision risk). Grades span A+ (94 to 100) down to F (below 48 or critical pattern match).</p>
+        </div>
+        <div class="explainer-col">
+          <h3>Measured versus estimated</h3>
+          <p>Public remote HTTP MCPs are probed read-only via initialize and tools/list; GitHub Skills, Plugins, and Agents are tokenized directly from markdown. Local STDIO or auth-gated MCPs are labeled Estimated and capped at Grade B (82 max) so unprobed entries never earn A or A+.</p>
+        </div>
+      </div>
+    </section>
 
     <section id="waitlist" class="waitlist" aria-labelledby="wl-h">
       <h2 id="wl-h">Pro and CI GitHub Action waitlist</h2>
@@ -907,17 +993,17 @@ export function renderDetailHtml(item: ExtensionRecord, ctx: SiteContext): strin
             <div>
               <div class="m-label">Startup context tax</div>
               <div class="m-val">${escHtml(startupDisplay)}</div>
-              <div class="m-sub">${est ? '2.4x registry-metadata heuristic' : `o200k_base ${escHtml(item.measurementMethod)}`}</div>
+              <div class="m-sub">${est ? 'Estimated every turn (2.4x metadata)' : `Loaded on every turn (${escHtml(item.measurementMethod)})`}</div>
             </div>
             <div>
               <div class="m-label">On-load tokens</div>
               <div class="m-val">${item.activationTokens.toLocaleString('en-US')} tok</div>
-              <div class="m-sub">${item.kind === 'mcp' ? 'Always-on schemas' : 'On-demand body'}</div>
+              <div class="m-sub">${item.kind === 'mcp' ? 'Included in always-on schema' : 'Full body loaded only when triggered'}</div>
             </div>
             <div>
               <div class="m-label">Illustrative cost / 1k turns</div>
               <div class="m-val">${escHtml(costDisplay)}</div>
-              <div class="m-sub">${est ? 'Based on estimated tokens' : 'Sonnet / Opus input'}</div>
+              <div class="m-sub">${est ? 'Estimated input spend (excl. caching)' : 'Sonnet / Opus input (excl. caching)'}</div>
             </div>
           </div>
         </section>
@@ -1035,17 +1121,17 @@ export function renderMethodologyHtml(ctx: SiteContext): string {
     </div>
 
     <h2>Composite formula and grade cutoffs</h2>
-    <p>Overall score combines <strong>Context efficiency (40%)</strong>, <strong>Security heuristic (35%)</strong>, and <strong>Agent ergonomics (25%)</strong>. Any uncontested critical-tier static pattern match caps the overall score at <code>45</code> (Grade <code>F</code>).</p>
+    <p>Overall score combines <strong>Context efficiency (40%)</strong>, <strong>Security heuristic (35%)</strong>, and <strong>Agent ergonomics (25%)</strong>. Unprobed <code>Estimated</code> MCP entries are capped at <code>82</code> (Grade <code>B</code> max) until live-probed. Any uncontested critical-tier static pattern match caps the overall score at <code>45</code> (Grade <code>F</code>).</p>
     <div class="table-scroll">
       <table>
         <thead><tr><th>Grade</th><th>Score range</th><th>Illustrative notes</th></tr></thead>
         <tbody>
-          <tr><td class="mono">A+</td><td>93 to 100</td><td>Sonnet-class rate: $3 / 1M input tokens</td></tr>
-          <tr><td class="mono">A</td><td>85 to 92</td><td>Opus-class rate: $15 / 1M input tokens</td></tr>
-          <tr><td class="mono">B</td><td>75 to 84</td><td>Tokenizer: <code>o200k_base</code> (js-tiktoken)</td></tr>
-          <tr><td class="mono">C</td><td>65 to 74</td><td>Non-OpenAI tokenizers vary modestly</td></tr>
-          <tr><td class="mono">D</td><td>50 to 64</td><td>High token footprint or transport penalties</td></tr>
-          <tr><td class="mono">F</td><td>Below 50</td><td>Uncontested critical rule or severe tax</td></tr>
+          <tr><td class="mono">A+</td><td>94 to 100</td><td>Measured, lean, high security (Sonnet: $3 / 1M input)</td></tr>
+          <tr><td class="mono">A</td><td>86 to 93</td><td>Measured, clean footprint (Opus: $15 / 1M input)</td></tr>
+          <tr><td class="mono">B</td><td>74 to 85</td><td>Balanced footprint or unprobed estimate cap (<code>o200k_base</code>)</td></tr>
+          <tr><td class="mono">C</td><td>62 to 73</td><td>Elevated token cost or transport/ergonomic trade-offs</td></tr>
+          <tr><td class="mono">D</td><td>48 to 61</td><td>High token footprint or notable static penalties</td></tr>
+          <tr><td class="mono">F</td><td>Below 48</td><td>Uncontested critical rule or severe tax</td></tr>
         </tbody>
       </table>
     </div>
@@ -1063,8 +1149,8 @@ export function renderMethodologyHtml(ctx: SiteContext): string {
       </table>
     </div>
 
-    <h2>Static pattern rules (base 88)</h2>
-    <p>Benign documentation, security guides, or CLI installer commands can trigger pattern matches. Leading UTF-8 BOM (<code>\\uFEFF</code>) is logged as <code>UTF8_BOM_PRESENT</code> (<code>info</code>, <code>0</code> penalty). Missing license metadata in frontmatter incurs <code>0</code> penalty.</p>
+    <h2>Static pattern rules (base 76)</h2>
+    <p>Unverified third-party entries start at a neutral baseline of <code>76</code> and earn points for declared open-source licenses (<code>+6</code>), remote HTTPS or static markdown transport, and curated official provenance. Benign documentation, security guides, or CLI installer commands can trigger pattern matches. Leading UTF-8 BOM (<code>\\uFEFF</code>) is logged as <code>UTF8_BOM_PRESENT</code> (<code>info</code>, <code>0</code> penalty). Missing license metadata in frontmatter incurs <code>0</code> penalty.</p>
     <div class="table-scroll">
       <table>
         <thead><tr><th>Rule code</th><th>Severity</th><th>Penalty</th>${hasRuleNotes ? '<th>Notes</th>' : ''}</tr></thead>
@@ -1073,7 +1159,7 @@ export function renderMethodologyHtml(ctx: SiteContext): string {
     </div>
 
     <h2>Curated official repos, recognized namespaces, and self-audit</h2>
-    <p>The <code>CURATED_OFFICIAL_REPO</code> signal (<code>+10</code>) applies exclusively to Skills, Plugins, and Subagents sourced from the 9 curated GitHub repositories listed below:</p>
+    <p>The <code>CURATED_OFFICIAL_REPO</code> signal (<code>+10</code>) applies exclusively to Skills, Plugins, and Subagents sourced from the ${repos.length} curated GitHub repositories listed below (additional community repositories discovered via GitHub topics are indexed neutrally without this bonus):</p>
     <ul class="repo-list" aria-label="Curated official repositories">
       ${repos.map((repo) => `<li>${escHtml(repo)}</li>`).join('')}
     </ul>

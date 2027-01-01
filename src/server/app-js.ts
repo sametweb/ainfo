@@ -218,7 +218,7 @@ export const APP_JS = `(function () {
     list.style.opacity = '0.55';
     if (meta) meta.textContent = 'Updating results';
 
-    var params = new URLSearchParams({ limit: '48', sort: sortEl.value || 'score' });
+    var params = new URLSearchParams({ limit: '48', sort: sortEl.value || 'notable' });
     var q = qEl.value.trim();
     if (q) params.set('q', q);
     if (activeKind) params.set('kind', activeKind);
@@ -317,17 +317,21 @@ export const APP_JS = `(function () {
       '<div class="d-stats">' +
       '<div><div class="d-lbl">Startup tax</div><div class="d-val">' +
       tokText +
+      '</div><div class="d-help">' +
+      (item.kind === 'mcp' ? 'Sent on every turn' : 'Idle frontmatter') +
       '</div></div>' +
       '<div><div class="d-lbl">Grade</div><div class="d-val">' +
       escHtml(item.grade) +
       ' (' +
       Number(item.overallScore || 0) +
-      ')</div></div>' +
+      ')</div><div class="d-help">' +
+      (est ? 'Capped at B (est.)' : '40/35/25 weighted') +
+      '</div></div>' +
       '<div><div class="d-lbl">Cost / 1k turns</div><div class="d-val">' +
       (est ? '~' : '') +
       '$' +
       sonnet +
-      '</div></div>' +
+      '</div><div class="d-help">Sonnet input, no cache</div></div>' +
       '</div>' +
       '<div class="d-bars">' +
       '<div>Context efficiency ' +

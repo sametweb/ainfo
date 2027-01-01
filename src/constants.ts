@@ -2,14 +2,35 @@ import type { SecurityFinding } from './types.js';
 
 export const OFFICIAL_SKILL_REPOS = [
   'anthropics/skills',
+  'anthropics/claude-plugins-official',
+  'github/awesome-copilot',
+  'openai/skills',
   'vercel-labs/agent-skills',
   'cloudflare/skills',
   'expo/skills',
   'google/skills',
+  'huggingface/skills',
+  'microsoft/skills',
+  'obsidianmd/obsidian-skills',
+  'remotion-dev/skills',
   'supabase/agent-skills',
   'stripe/ai',
   'angular/skills',
   'firebase/agent-skills',
+  'getsentry/skills',
+  'hashicorp/agent-skills',
+  'better-auth/skills',
+  'resend/resend-skills',
+  'neondatabase/agent-skills',
+  'clerk/skills',
+  'prisma/skills',
+  'posthog/skills',
+] as const;
+
+export const COMMUNITY_SKILL_QUERIES = [
+  'topic:agent-skills stars:>=50',
+  'topic:claude-skills stars:>=50',
+  'topic:claude-code-plugin stars:>=25',
 ] as const;
 
 export const RECOGNIZED_REVERSE_DNS_PREFIXES = [
@@ -58,6 +79,12 @@ export const SECURITY_RULES_DOC: readonly SecurityRuleDoc[] = [
     severity: 'info',
     penalty: 6,
     summary: 'Uses hosted HTTPS transport; server executes remotely rather than as a local host process.',
+  },
+  {
+    code: 'DECLARED_LICENSE',
+    severity: 'info',
+    penalty: 6,
+    summary: 'Declares an open-source SPDX license in frontmatter or repository metadata.',
   },
   {
     code: 'INSECURE_HTTP_ENDPOINT',

@@ -11,6 +11,7 @@ import {
 import { publishSnapshot } from '../storage.js';
 import type { ExtensionRecord } from '../types.js';
 import {
+  discoverCommunitySkillsAndPlugins,
   discoverOfficialMcpRegistry,
   discoverOfficialSkillsAndPlugins,
   type DiscoverMetrics,
@@ -52,8 +53,14 @@ async function runPool<T, R>(
 
 async function main() {
   const startedAt = Date.now();
-  const maxMcpPages = Number(process.env.MCP_PAGES || 4);
-  const maxSkillsPerRepo = Number(process.env.MAX_SKILLS_PER_REPO || 35);
+  const maxMcpPages = Number(process.env.MCP_PAGES || 250);
+  const maxSkillsPerRepo = Number(process.env.MAX_SKILLS_PER_REPO || 120);
+  const communityReposLimit = Number(process.env.COMMUNITY_REPOS_LIMIT ?? 40);
+  const communitySkillsPerRepo = Number(process.env.COMMUNITY_SKILLS_PER_REPO || 25);
+  const rawMcpConcurrency = Number(process.env.MCP_CONCURRENCY || 10);
+  const mcpConcurrency = Number.isFinite(rawMcpConcurrency)
+    ? Math.max(2, Math.min(16, Math.trunc(rawMcpConcurrency)))
+    : 10;
   const gcsBucket = process.env.GCS_BUCKET || undefined;
   const localDir = path.resolve(process.cwd(), 'data');
 
@@ -72,20 +79,27 @@ async function main() {
     errorCount: 0,
   };
 
-  const pipelineConcurrency = getPipelineConcurrency();
+  const githubConcurrency = getPipelineConcurrency();
 
   console.log(
-    `[pipeline] Starting ainfo.dev ingestion (MCP pages=${maxMcpPages}, skills/repo=${maxSkillsPerRepo}, concurrency=${pipelineConcurrency}, GCS=${gcsBucket || 'local-only'})...`,
+    `[pipeline] Starting ainfo.dev ingestion (MCP pages=${maxMcpPages}, official skills/repo=${maxSkillsPerRepo}, communityRepos=${communityReposLimit}, mcpConcurrency=${mcpConcurrency}, githubConcurrency=${githubConcurrency}, GCS=${gcsBucket || 'local-only'})...`,
   );
 
-  const [rawMcps, rawRepoFiles] = await Promise.all([
+  const [rawMcps, rawOfficialFiles, rawCommunityFiles] = await Promise.all([
     discoverOfficialMcpRegistry(maxMcpPages, { optOutConfig, metrics: discoverMetrics }),
     discoverOfficialSkillsAndPlugins(maxSkillsPerRepo, {
       optOutConfig,
       metrics: discoverMetrics,
       etagCache,
     }),
+    discoverCommunitySkillsAndPlugins(communityReposLimit, communitySkillsPerRepo, {
+      optOutConfig,
+      metrics: discoverMetrics,
+      etagCache,
+    }),
   ]);
+
+  const rawRepoFiles = [...rawOfficialFiles, ...rawCommunityFiles];
 
   const mcps = rawMcps.filter((m) => {
     if (isOptedOutCandidate(m, optOutConfig)) {
@@ -108,10 +122,10 @@ async function main() {
   );
 
   const [scoredMcps, scoredFiles] = await Promise.all([
-    runPool(mcps, pipelineConcurrency, (m) =>
+    runPool(mcps, mcpConcurrency, (m) =>
       extractAndScoreMcp(m, { contestedConfig, metrics: extractMetrics }),
     ),
-    runPool(repoFiles, pipelineConcurrency, (f) =>
+    runPool(repoFiles, githubConcurrency, (f) =>
       extractAndScoreRepoFile(f, { etagCache, contestedConfig, metrics: extractMetrics }),
     ),
   ]);

@@ -24,6 +24,8 @@ const NEUTRAL_MESSAGES = {
     "Published under a namespace listed in ainfo.dev's recognized registry allowlist; identity is not independently certified.",
   REMOTE_HTTPS_TRANSPORT:
     'Uses hosted HTTPS transport; server executes remotely rather than as a local host process.',
+  DECLARED_LICENSE:
+    'Declares an open-source SPDX license in frontmatter or repository metadata.',
   INSECURE_HTTP_ENDPOINT: 'Remote MCP endpoint URL does not use HTTPS.',
   LOCAL_STDIO_EXECUTION:
     'Configured for local STDIO execution (`npx`/`uvx`/`docker`) with host process and environment-variable access.',
@@ -127,8 +129,17 @@ export function auditSecurity(input: SecurityAuditInput): {
   securityScore: number;
   findings: SecurityFinding[];
 } {
-  let score = 88;
+  let score = 76;
   const findings: SecurityFinding[] = [];
+
+  if (input.license && input.license.trim() && input.license.trim().toUpperCase() !== 'NOASSERTION') {
+    score += 6;
+    findings.push({
+      severity: 'info',
+      code: 'DECLARED_LICENSE',
+      message: NEUTRAL_MESSAGES.DECLARED_LICENSE,
+    });
+  }
 
   if (input.kind !== 'mcp' && matchesOfficialSkillRepo(input.registryId, input.sourceUrl)) {
     score += 10;

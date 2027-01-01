@@ -26,22 +26,23 @@ export const GENERIC_COLLISION_TOOL_NAMES = new Set([
 export function computeEfficiencyScore(kind: ExtensionKind, startupTokens: number, activationTokens: number): number {
   if (kind === 'mcp') {
     // MCP tool schemas are injected on EVERY turn (startupTokens)
-    if (startupTokens <= 600) return 100;
-    if (startupTokens <= 1200) return 94;
-    if (startupTokens <= 2500) return 85;
-    if (startupTokens <= 4500) return 72;
-    if (startupTokens <= 8000) return 56;
-    if (startupTokens <= 14000) return 38;
-    return Math.max(10, Math.round(35 - (startupTokens - 14000) / 1000));
+    if (startupTokens <= 350) return 100;
+    if (startupTokens <= 700) return 90;
+    if (startupTokens <= 1500) return 78;
+    if (startupTokens <= 3000) return 64;
+    if (startupTokens <= 6000) return 48;
+    if (startupTokens <= 12000) return 32;
+    return Math.max(10, Math.round(30 - (startupTokens - 12000) / 2000));
   }
 
   // Skills / Agents / Plugins use progressive disclosure:
   // Startup cost = metadata (name + description); Activation cost = full SKILL.md body
   let score = 100;
-  if (startupTokens > 120) score -= Math.min(25, Math.round((startupTokens - 120) / 12));
-  if (activationTokens > 6000) score -= 30;
-  else if (activationTokens > 3500) score -= 18;
-  else if (activationTokens > 2000) score -= 8;
+  if (startupTokens > 80) score -= Math.min(25, Math.round((startupTokens - 80) / 10));
+  if (activationTokens > 5000) score -= 30;
+  else if (activationTokens > 3000) score -= 18;
+  else if (activationTokens > 1500) score -= 10;
+  else if (activationTokens > 800) score -= 4;
   return Math.max(15, Math.min(100, score));
 }
 
@@ -53,19 +54,25 @@ export function computeErgonomicsScore(
   hasSourceUrl: boolean,
   activationTokens: number,
 ): number {
-  let score = 92;
+  let score = 78;
 
-  if (!hasDescription) score -= 15;
-  if (!hasSourceUrl) score -= 8;
+  if (hasDescription) score += 8;
+  else score -= 10;
+
+  if (hasSourceUrl) score += 6;
+  else score -= 6;
 
   if (kind === 'mcp') {
     if (toolCount > 60) score -= 35;
     else if (toolCount > 35) score -= 22;
-    else if (toolCount > 20) score -= 10;
-    else if (toolCount >= 2 && toolCount <= 12) score += 6;
+    else if (toolCount > 20) score -= 12;
+    else if (toolCount >= 2 && toolCount <= 12) score += 8;
+    else if (toolCount === 1) score += 4;
+    else if (toolCount === 0) score -= 8;
   } else {
     // Approaching 24 KB (~6,500 tokens) rule truncation cap
     if (activationTokens > 5800) score -= 20;
+    else if (activationTokens > 0 && activationTokens <= 2000) score += 6;
   }
 
   score -= Math.min(24, collisionTools.length * 6);
@@ -73,11 +80,11 @@ export function computeErgonomicsScore(
 }
 
 export function scoreToGrade(score: number): Grade {
-  if (score >= 93) return 'A+';
-  if (score >= 85) return 'A';
-  if (score >= 75) return 'B';
-  if (score >= 65) return 'C';
-  if (score >= 50) return 'D';
+  if (score >= 94) return 'A+';
+  if (score >= 86) return 'A';
+  if (score >= 74) return 'B';
+  if (score >= 62) return 'C';
+  if (score >= 48) return 'D';
   return 'F';
 }
 
@@ -90,6 +97,7 @@ export function computeScores(params: {
   findings: SecurityFinding[];
   hasDescription: boolean;
   hasSourceUrl: boolean;
+  estimated?: boolean;
 }): {
   efficiencyScore: number;
   ergonomicsScore: number;
@@ -120,6 +128,11 @@ export function computeScores(params: {
   let overallScore = Math.round(
     efficiencyScore * 0.4 + params.securityScore * 0.35 + ergonomicsScore * 0.25,
   );
+
+  // Unprobed / estimated MCPs cannot earn Grade A or A+ (capped at 82 / Grade B)
+  if (params.estimated) {
+    overallScore = Math.min(overallScore, 82);
+  }
 
   // Critical security finding caps overall score at 45 (Grade F)
   if (params.findings.some((f) => f.severity === 'critical')) {

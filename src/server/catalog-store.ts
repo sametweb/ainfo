@@ -33,7 +33,7 @@ export interface SearchParams {
   maxTokens?: number;
   minSecurity?: number;
   method?: string;
-  sort?: 'score' | 'bloated' | 'lean' | 'security';
+  sort?: 'notable' | 'score' | 'bloated' | 'lean' | 'security';
   limit?: number;
   offset?: number;
 }
@@ -424,7 +424,10 @@ export class CatalogStore {
     const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
     let orderBy = 'ORDER BY e.overall_score DESC, e.startup_tokens ASC';
-    if (params.sort === 'bloated') orderBy = 'ORDER BY e.startup_tokens DESC, e.overall_score ASC';
+    if (params.sort === 'notable') {
+      orderBy =
+        "ORDER BY CASE WHEN e.measurement_method = 'live-mcp-probe' THEN 0 WHEN e.measurement_method = 'static-skill-md' THEN 1 WHEN e.measurement_method = 'self-measured' THEN 2 ELSE 3 END ASC, e.tool_count DESC, e.stars DESC, e.startup_tokens DESC";
+    } else if (params.sort === 'bloated') orderBy = 'ORDER BY e.startup_tokens DESC, e.overall_score ASC';
     else if (params.sort === 'lean') orderBy = 'ORDER BY e.startup_tokens ASC, e.overall_score DESC';
     else if (params.sort === 'security') orderBy = 'ORDER BY e.security_score DESC, e.overall_score DESC';
 

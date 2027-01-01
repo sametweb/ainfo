@@ -100,6 +100,22 @@ test('1. Security & scorer: neutral verdicts, UTF-8 BOM handling, spoofed rDNS, 
   assert.doesNotMatch(highFootprint.verdict, /heavy context hog|safe to keep enabled globally|risk detected/i);
   assert.match(highFootprint.verdict, /High startup token footprint/);
 
+  // Unprobed estimated MCPs are capped at 82 (Grade B max), never A or A+
+  const estScore = computeScores({
+    kind: 'mcp',
+    startupTokens: 450,
+    activationTokens: 0,
+    tools: [],
+    securityScore: 95,
+    findings: [],
+    hasDescription: true,
+    hasSourceUrl: true,
+    estimated: true,
+  });
+  assert.ok(estScore.overallScore <= 82, `expected estimated score <= 82, got ${estScore.overallScore}`);
+  assert.notEqual(estScore.grade, 'A+');
+  assert.notEqual(estScore.grade, 'A');
+
   // Legacy verdict sanitization
   const sanitizedSafe = sanitizeLegacyVerdict('Ultra-lean, agent-friendly MCP — safe to keep enabled globally.', {
     kind: 'mcp',

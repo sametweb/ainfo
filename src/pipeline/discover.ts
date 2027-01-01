@@ -1,4 +1,4 @@
-import { getCrawlerUserAgent, OFFICIAL_SKILL_REPOS } from '../constants.js';
+import { COMMUNITY_SKILL_QUERIES, getCrawlerUserAgent, OFFICIAL_SKILL_REPOS } from '../constants.js';
 import { isOptedOutCandidate, loadOptOutConfig } from '../overrides.js';
 import { isAllowedByRobots, readResponseWithCap } from '../ssrf.js';
 import type { ExtensionKind, OptOutConfig, TransportType } from '../types.js';
@@ -303,6 +303,198 @@ export async function discoverOfficialMcpRegistry(
   return Array.from(byName.values());
 }
 
+async function scanGitHubRepoForExtensions(
+  repo: string,
+  maxPerRepo: number,
+  options: {
+    optOutConfig: OptOutConfig;
+    metrics?: DiscoverMetrics;
+    etagCache: Map<string, { etag: string; body: string }>;
+  },
+): Promise<DiscoveredRepoFile[]> {
+  const discovered: DiscoveredRepoFile[] = [];
+  const { optOutConfig, metrics, etagCache } = options;
+
+  if (
+    isOptedOutCandidate(
+      {
+        repo,
+        sourceUrl: `https://github.com/${repo}`,
+      },
+      optOutConfig,
+    )
+  ) {
+    if (metrics) metrics.optOutSkipped++;
+    return discovered;
+  }
+
+  try {
+    const metaRes = await fetchGitHubWithPoliteness(`https://api.github.com/repos/${repo}`, {
+      timeoutMs: 10000,
+      etagCache,
+      metrics,
+    });
+    if (!metaRes.ok) {
+      if (metrics) metrics.errorCount++;
+      return discovered;
+    }
+
+    const meta = JSON.parse(metaRes.text) as {
+      default_branch?: string;
+      stargazers_count?: number;
+      license?: { spdx_id?: string | null } | null;
+    };
+    const branch = meta.default_branch || 'main';
+    const stars = meta.stargazers_count || 0;
+    const rawSpdx = meta.license?.spdx_id?.trim();
+    const repoLicense = rawSpdx && rawSpdx !== 'NOASSERTION' ? rawSpdx : undefined;
+
+    const treeRes = await fetchGitHubWithPoliteness(
+      `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      {
+        timeoutMs: 12000,
+        maxBytes: 5 * 1024 * 1024,
+        etagCache,
+        metrics,
+      },
+    );
+    if (!treeRes.ok) {
+      if (metrics) metrics.errorCount++;
+      return discovered;
+    }
+
+    const treeData = JSON.parse(treeRes.text) as {
+      tree?: Array<{ path?: string; type?: string }>;
+    };
+    const paths = (treeData.tree || [])
+      .filter((e) => e.type === 'blob' && typeof e.path === 'string')
+      .map((e) => e.path as string);
+
+    const provider = repo.split('/')[0];
+    let addedForRepo = 0;
+
+    // 1. Discover SKILL.md files
+    for (const p of paths) {
+      if (addedForRepo >= maxPerRepo) break;
+      if (!p.endsWith('/SKILL.md') && p !== 'SKILL.md') continue;
+      if (
+        p.startsWith('plugins/') &&
+        paths.some((other) => other.startsWith('skills/') && other.endsWith('/SKILL.md'))
+      ) {
+        continue;
+      }
+
+      const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+      const dirPrefix = dir ? `${dir}/` : '';
+      const hasScripts = paths.some((x) => x.startsWith(`${dirPrefix}scripts/`));
+      const refFilesCount = paths.filter((x) => x.startsWith(`${dirPrefix}references/`)).length;
+      const folderName = dir ? dir.split('/').pop() || repo.split('/')[1] : repo.split('/')[1];
+
+      const slug = `skill-${slugify(`${provider}-${folderName}`)}`;
+      const registryId = `${repo}:${p}`;
+      const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+      if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+        if (metrics) metrics.optOutSkipped++;
+        continue;
+      }
+
+      discovered.push({
+        kind: 'skill',
+        registryId,
+        slug,
+        repo,
+        branch,
+        filePath: p,
+        rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
+        sourceUrl,
+        provider,
+        hasScripts,
+        refFilesCount,
+        stars,
+        repoLicense,
+      });
+      addedForRepo++;
+    }
+
+    // 2. Discover plugin manifests (plugin.json / marketplace.json)
+    for (const p of paths) {
+      if (addedForRepo >= maxPerRepo + 20) break;
+      if (!p.endsWith('plugin.json') && !p.endsWith('marketplace.json')) continue;
+      if (p.includes('node_modules/') || p.includes('test')) continue;
+      const folderName = p.includes('/') ? p.split('/').slice(-2, -1)[0] : repo.split('/')[1];
+
+      const slug = `plugin-${slugify(`${provider}-${folderName}`)}`;
+      const registryId = `${repo}:${p}`;
+      const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+      if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+        if (metrics) metrics.optOutSkipped++;
+        continue;
+      }
+
+      discovered.push({
+        kind: 'plugin',
+        registryId,
+        slug,
+        repo,
+        branch,
+        filePath: p,
+        rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
+        sourceUrl,
+        provider,
+        hasScripts: false,
+        refFilesCount: 0,
+        stars,
+        repoLicense,
+      });
+      addedForRepo++;
+    }
+
+    // 3. Discover subagent definitions (.claude/agents/*.md, agents/*.md, or *.agent.md)
+    for (const p of paths) {
+      if (addedForRepo >= maxPerRepo + 45) break;
+      const isAgentsDirMd = /(^|\/)agents\/[^/]+\.md$/i.test(p);
+      const isDotAgentMd = /\.agent\.md$/i.test(p);
+      if (!isAgentsDirMd && !isDotAgentMd) continue;
+      if (/readme\.md$/i.test(p)) continue;
+      const agentFile = p
+        .split('/')
+        .pop()!
+        .replace(/\.agent\.md$/i, '')
+        .replace(/\.md$/i, '');
+
+      const slug = `agent-${slugify(`${provider}-${agentFile}`)}`;
+      const registryId = `${repo}:${p}`;
+      const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
+      if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
+        if (metrics) metrics.optOutSkipped++;
+        continue;
+      }
+
+      discovered.push({
+        kind: 'agent',
+        registryId,
+        slug,
+        repo,
+        branch,
+        filePath: p,
+        rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
+        sourceUrl,
+        provider,
+        hasScripts: false,
+        refFilesCount: 0,
+        stars,
+        repoLicense,
+      });
+      addedForRepo++;
+    }
+  } catch (err) {
+    if (metrics) metrics.errorCount++;
+    console.warn(`[discover:skills] Failed repo ${repo}:`, err instanceof Error ? err.message : String(err));
+  }
+
+  return discovered;
+}
+
 /**
  * Stage 1B: Discover real SKILL.md, plugin.json, and agent definitions from official GitHub repos
  * via the GitHub Git Trees API.
@@ -320,174 +512,81 @@ export async function discoverOfficialSkillsAndPlugins(
   const etagCache = options?.etagCache || new Map<string, { etag: string; body: string }>();
 
   for (const repo of OFFICIAL_SKILL_REPOS) {
-    if (
-      isOptedOutCandidate(
-        {
-          repo,
-          sourceUrl: `https://github.com/${repo}`,
-        },
-        optOutConfig,
-      )
-    ) {
-      if (options?.metrics) options.metrics.optOutSkipped++;
-      continue;
-    }
+    const found = await scanGitHubRepoForExtensions(repo, maxPerRepo, {
+      optOutConfig,
+      metrics: options?.metrics,
+      etagCache,
+    });
+    discovered.push(...found);
+  }
+
+  return discovered;
+}
+
+/**
+ * Stage 1C: Discover additional high-star community SKILL.md, plugin, and agent repos via
+ * GitHub Search API topics (never granted CURATED_OFFICIAL_REPO trust bonus).
+ */
+export async function discoverCommunitySkillsAndPlugins(
+  maxRepos = 35,
+  maxPerRepo = 25,
+  options?: {
+    optOutConfig?: OptOutConfig;
+    metrics?: DiscoverMetrics;
+    etagCache?: Map<string, { etag: string; body: string }>;
+  },
+): Promise<DiscoveredRepoFile[]> {
+  if (maxRepos <= 0) return [];
+  const optOutConfig = options?.optOutConfig || loadOptOutConfig();
+  const etagCache = options?.etagCache || new Map<string, { etag: string; body: string }>();
+  const officialSet = new Set<string>(OFFICIAL_SKILL_REPOS.map((r) => r.toLowerCase()));
+  const seenRepos = new Set<string>();
+  const candidateRepos: string[] = [];
+
+  for (const q of COMMUNITY_SKILL_QUERIES) {
+    if (candidateRepos.length >= maxRepos) break;
+    const searchUrl = new URL('https://api.github.com/search/repositories');
+    searchUrl.searchParams.set('q', q);
+    searchUrl.searchParams.set('sort', 'stars');
+    searchUrl.searchParams.set('order', 'desc');
+    searchUrl.searchParams.set('per_page', '25');
 
     try {
-      const metaRes = await fetchGitHubWithPoliteness(`https://api.github.com/repos/${repo}`, {
+      const res = await fetchGitHubWithPoliteness(searchUrl.toString(), {
         timeoutMs: 10000,
         etagCache,
         metrics: options?.metrics,
       });
-      if (!metaRes.ok) {
-        if (options?.metrics) options.metrics.errorCount++;
-        continue;
-      }
-
-      const meta = JSON.parse(metaRes.text) as {
-        default_branch?: string;
-        stargazers_count?: number;
-        license?: { spdx_id?: string | null } | null;
+      if (!res.ok) continue;
+      const data = JSON.parse(res.text) as {
+        items?: Array<{ full_name?: string; archived?: boolean; fork?: boolean }>;
       };
-      const branch = meta.default_branch || 'main';
-      const stars = meta.stargazers_count || 0;
-      const rawSpdx = meta.license?.spdx_id?.trim();
-      const repoLicense = rawSpdx && rawSpdx !== 'NOASSERTION' ? rawSpdx : undefined;
-
-      const treeRes = await fetchGitHubWithPoliteness(
-        `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-        {
-          timeoutMs: 12000,
-          maxBytes: 5 * 1024 * 1024,
-          etagCache,
-          metrics: options?.metrics,
-        },
-      );
-      if (!treeRes.ok) {
-        if (options?.metrics) options.metrics.errorCount++;
-        continue;
-      }
-
-      const treeData = JSON.parse(treeRes.text) as {
-        tree?: Array<{ path?: string; type?: string }>;
-      };
-      const paths = (treeData.tree || [])
-        .filter((e) => e.type === 'blob' && typeof e.path === 'string')
-        .map((e) => e.path as string);
-
-      const provider = repo.split('/')[0];
-      let addedForRepo = 0;
-
-      // 1. Discover SKILL.md files
-      for (const p of paths) {
-        if (addedForRepo >= maxPerRepo) break;
-        if (!p.endsWith('/SKILL.md') && p !== 'SKILL.md') continue;
-        if (p.startsWith('plugins/') && paths.some((other) => other.startsWith('skills/') && other.endsWith('/SKILL.md'))) {
-          continue;
-        }
-
-        const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
-        const dirPrefix = dir ? `${dir}/` : '';
-        const hasScripts = paths.some((x) => x.startsWith(`${dirPrefix}scripts/`));
-        const refFilesCount = paths.filter((x) => x.startsWith(`${dirPrefix}references/`)).length;
-        const folderName = dir ? dir.split('/').pop() || repo.split('/')[1] : repo.split('/')[1];
-
-        const slug = `skill-${slugify(`${provider}-${folderName}`)}`;
-        const registryId = `${repo}:${p}`;
-        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
-        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
-          if (options?.metrics) options.metrics.optOutSkipped++;
-          continue;
-        }
-
-        discovered.push({
-          kind: 'skill',
-          registryId,
-          slug,
-          repo,
-          branch,
-          filePath: p,
-          rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl,
-          provider,
-          hasScripts,
-          refFilesCount,
-          stars,
-          repoLicense,
-        });
-        addedForRepo++;
-      }
-
-      // 2. Discover plugin manifests (plugin.json / marketplace.json)
-      for (const p of paths) {
-        if (addedForRepo >= maxPerRepo + 10) break;
-        if (!p.endsWith('plugin.json') && !p.endsWith('marketplace.json')) continue;
-        if (p.includes('node_modules/') || p.includes('test')) continue;
-        const folderName = p.includes('/') ? p.split('/').slice(-2, -1)[0] : repo.split('/')[1];
-
-        const slug = `plugin-${slugify(`${provider}-${folderName}`)}`;
-        const registryId = `${repo}:${p}`;
-        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
-        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
-          if (options?.metrics) options.metrics.optOutSkipped++;
-          continue;
-        }
-
-        discovered.push({
-          kind: 'plugin',
-          registryId,
-          slug,
-          repo,
-          branch,
-          filePath: p,
-          rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl,
-          provider,
-          hasScripts: false,
-          refFilesCount: 0,
-          stars,
-          repoLicense,
-        });
-        addedForRepo++;
-      }
-
-      // 3. Discover subagent definitions (.claude/agents/*.md or agents/*.md)
-      for (const p of paths) {
-        if (addedForRepo >= maxPerRepo + 18) break;
-        if (!/(^|\/)agents\/[^/]+\.md$/i.test(p)) continue;
-        if (/readme\.md$/i.test(p)) continue;
-        const agentFile = p.split('/').pop()!.replace(/\.md$/i, '');
-
-        const slug = `agent-${slugify(`${provider}-${agentFile}`)}`;
-        const registryId = `${repo}:${p}`;
-        const sourceUrl = `https://github.com/${repo}/blob/${branch}/${p}`;
-        if (isOptedOutCandidate({ slug, registryId, repo, sourceUrl }, optOutConfig)) {
-          if (options?.metrics) options.metrics.optOutSkipped++;
-          continue;
-        }
-
-        discovered.push({
-          kind: 'agent',
-          registryId,
-          slug,
-          repo,
-          branch,
-          filePath: p,
-          rawUrl: `https://raw.githubusercontent.com/${repo}/${branch}/${p}`,
-          sourceUrl,
-          provider,
-          hasScripts: false,
-          refFilesCount: 0,
-          stars,
-          repoLicense,
-        });
-        addedForRepo++;
+      for (const item of data.items || []) {
+        if (candidateRepos.length >= maxRepos) break;
+        const fullName = item.full_name?.trim();
+        if (!fullName || item.archived || item.fork) continue;
+        const key = fullName.toLowerCase();
+        if (officialSet.has(key) || seenRepos.has(key)) continue;
+        seenRepos.add(key);
+        candidateRepos.push(fullName);
       }
     } catch (err) {
       if (options?.metrics) options.metrics.errorCount++;
-      console.warn(`[discover:skills] Failed repo ${repo}:`, err instanceof Error ? err.message : String(err));
+      console.warn(
+        `[discover:community] Query "${q}" failed:`,
+        err instanceof Error ? err.message : String(err),
+      );
     }
   }
 
+  const discovered: DiscoveredRepoFile[] = [];
+  for (const repo of candidateRepos) {
+    const found = await scanGitHubRepoForExtensions(repo, maxPerRepo, {
+      optOutConfig,
+      metrics: options?.metrics,
+      etagCache,
+    });
+    discovered.push(...found);
+  }
   return discovered;
 }

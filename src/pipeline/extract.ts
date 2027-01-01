@@ -218,6 +218,7 @@ export async function extractAndScoreMcp(
     findings: security.findings,
     hasDescription: item.description.length > 10,
     hasSourceUrl: Boolean(item.sourceUrl),
+    estimated: measurementMethod === 'registry-metadata',
   });
 
   const avgTokensPerTool =

@@ -644,7 +644,9 @@ export function createAppServer(options?: AppServerOptions): http.Server {
         const minSecRaw = url.searchParams.get('min_security');
         const sortRaw = url.searchParams.get('sort');
         const sort =
-          sortRaw === 'bloated' || sortRaw === 'lean' || sortRaw === 'security' ? sortRaw : 'score';
+          sortRaw === 'notable' || sortRaw === 'bloated' || sortRaw === 'lean' || sortRaw === 'security'
+            ? sortRaw
+            : 'score';
         const limitRaw = url.searchParams.get('limit');
         const offsetRaw = url.searchParams.get('offset');
         const q = url.searchParams.get('q') || undefined;
@@ -1217,7 +1219,7 @@ export function createAppServer(options?: AppServerOptions): http.Server {
           );
           return;
         }
-        const top = store.search({ limit: 36, sort: 'score' }).items;
+        const top = store.search({ limit: 36, sort: 'notable' }).items;
         sendBody(
           req,
           res,
